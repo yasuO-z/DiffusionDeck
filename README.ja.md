@@ -139,6 +139,10 @@ Linux での既定のデータ保存先は `~/.config/DiffusionDeck/` です（�
 
 ---
 
+## Issue・フィードバックについて
+
+本プロジェクトは個人開発のため、Issue や Pull Request への返信・対応が遅れる場合があります。あらかじめご了承ください。
+
 ## 謝辞
 
 本 WebUI 移植の土台となっているスキャン処理、メタデータ／ComfyUI ワークフロー解析、クエリエンジン、およびデータベース設計は、オリジナルの [DiffusionToolkit](https://github.com/RupertAvery/DiffusionToolkit) を開発した **David Khristepher Santos**（[RupertAvery](https://github.com/RupertAvery)）氏およびコントリビュータの皆様の貢献によるものです。心より感謝申し上げます。

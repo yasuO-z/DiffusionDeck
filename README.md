@@ -139,6 +139,10 @@ Open **Settings → Maintenance & Recovery** to clear the thumbnail cache or per
 
 ---
 
+## Issues & Feedback
+
+This is a personal hobby project maintained in spare time, so responses to Issues and Pull Requests may be delayed. Thank you for your patience and understanding.
+
 ## Acknowledgments
 
 Huge thanks to **David Khristepher Santos** ([RupertAvery](https://github.com/RupertAvery)) and all contributors to the original [DiffusionToolkit](https://github.com/RupertAvery/DiffusionToolkit) project. The core scanning, metadata/ComfyUI workflow parsing, query engine, and database architecture that power this WebUI port would not exist without their work.
