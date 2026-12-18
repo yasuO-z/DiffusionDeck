@@ -2,7 +2,7 @@
 
 [English](README.md) | **日本語** · [使い方・Tips (JA)](Tips.ja.md) | [User Guide & Tips (EN)](Tips.md)
 
-**DiffusionDeck** は、**ASP.NET Core Blazor Server** と **.NET 10** で構築された、AI 生成画像・動画向けのブラウザベース メタデータインデクサ兼ギャラリービューアです（Linux / Windows / macOS 対応）。
+**DiffusionDeck** は、**ASP.NET Core Blazor Server** と **.NET 10** で構築された、AI 生成画像・動画向けのクロスプラットフォーム対応・ブラウザベース メタデータインデクサ兼ギャラリービューアです（Linux / Windows / macOS）。
 
 本プロジェクトは [RupertAvery/DiffusionToolkit](https://github.com/RupertAvery/DiffusionToolkit) のハードフォークとして誕生し、スキャン・メタデータ解析・ComfyUI ワークフロー解析・SQLite データベース基盤を活用しつつ、Windows 専用の WPF UI をクロスプラットフォームな WebUI（`DiffusionDeck.Web`）へと置き換えています。
 

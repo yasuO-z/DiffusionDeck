@@ -2,7 +2,7 @@
 
 **English** | [日本語](README.ja.md) · [User Guide & Tips (EN)](Tips.md) | [使い方・Tips (JA)](Tips.ja.md)
 
-**DiffusionDeck** is a Linux-ready, browser-based metadata indexer and gallery viewer for AI-generated images and videos, built with **ASP.NET Core Blazor Server** and **.NET 10**.
+**DiffusionDeck** is a cross-platform, browser-based metadata indexer and gallery viewer for AI-generated images and videos, built with **ASP.NET Core Blazor Server** and **.NET 10** (Linux, Windows, and macOS).
 
 This project started as a hard fork of [RupertAvery/DiffusionToolkit](https://github.com/RupertAvery/DiffusionToolkit), reusing its core scanning, metadata parsing, ComfyUI workflow parsing, and SQLite database libraries while replacing the Windows-only WPF UI with a cross-platform WebUI (`DiffusionDeck.Web`).
 
