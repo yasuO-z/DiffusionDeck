@@ -26,7 +26,7 @@ This project started as a hard fork of [RupertAvery/DiffusionToolkit](https://gi
   - Quick Copy / Move to recent folders and **Unavailable / Missing Files** scanning, restoration, and DB cleanup.
 - **Prompts & Models Pages**:
   - `/prompts`: Browse and search unique prompts, negative prompts, and ComfyUI prompts with similarity filtering.
-  - `/models`: Scan local checkpoint/LoRA folders, import ComfyUI `extra_model_paths.yaml`, compute SHA256 hashes, sync metadata & previews from Civitai (with `civitai.red` fallback and muted video preview support).
+  - `/models`: Scan local checkpoint/LoRA folders, import ComfyUI `extra_model_paths.yaml`, compute SHA256 hashes, sync metadata & previews from Civitai (with `civitai.red` fallback and video preview support).
 - **Lightbox Preview**: Full-screen image/video preview with keyboard shortcuts (`←`/`→` navigate, `F` favorite, `1`–`5` rate, `N` NSFW, `X` delete mark, `Z` zoom, `Esc` close).
 - **Multi-Language UI**: Built-in English (`en-US`) and Japanese (`ja-JP`) interface with quick switching in the top bar.
 - **Linux OS Integration**: Server-side directory picker dialog, OS Trash (`gio trash` / FreeDesktop Trash), and Reveal in File Manager (`gdbus` / `xdg-open`).
