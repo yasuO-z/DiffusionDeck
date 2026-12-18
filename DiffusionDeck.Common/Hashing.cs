@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Hashing;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -69,5 +70,25 @@ public class Hashing
         }
     }
 
-  
+    public static string CalculateXxHash128(ReadOnlySpan<byte> data)
+    {
+        Span<byte> hash = stackalloc byte[16];
+        XxHash128.Hash(data, hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    public static string CalculateXxHash128(Stream stream)
+    {
+        var hasher = new XxHash128();
+        hasher.Append(stream);
+        Span<byte> hash = stackalloc byte[16];
+        hasher.GetCurrentHash(hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    public static string CalculateXxHash128(string file)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536, FileOptions.SequentialScan);
+        return CalculateXxHash128(stream);
+    }
 }

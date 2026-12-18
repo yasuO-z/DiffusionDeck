@@ -182,12 +182,23 @@
             return;
         }
 
+        bool debugPerf = DialogLogger.IsEnabled(LogLevel.Debug);
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         DataStore.AddRootFolder(trimmed, watched: _newWatched, recursive: _newRecursive);
+        long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         FolderWatcher.ReloadWatchers();
+        long t2 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         DialogLogger.LogInformation("Added root folder: {Path} (recursive={Recursive}, watched={Watched})", trimmed, _newRecursive, _newWatched);
         _newFolderPath = string.Empty;
         _modified = true;
         LoadFolders();
+        if (debugPerf)
+        {
+            long t3 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            DialogLogger.LogDebug("[FolderPerf] AddFolder '{Path}' total={TotalMs:F1}ms (dbAdd={DbMs:F1}ms, reloadWatchers={WatchMs:F1}ms, loadFolders={LoadMs:F1}ms)",
+                trimmed, (t3 - t0) * 1000.0 / freq, (t1 - t0) * 1000.0 / freq, (t2 - t1) * 1000.0 / freq, (t3 - t2) * 1000.0 / freq);
+        }
         Snackbar.Add($"Added folder: {trimmed}", Severity.Success);
     }
 

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using SQLite;
 using System.Text;
@@ -157,9 +158,11 @@ namespace DiffusionDeck.Database
             }
         }
 
-        public int UpdateImagesByPath(SQLiteConnection db, IEnumerable<Image> images, IEnumerable<string> includeProperties, Dictionary<string, Folder> folderCache, CancellationToken cancellationToken)
+        public int UpdateImagesByPath(SQLiteConnection db, IEnumerable<Image> images, IEnumerable<string> includeProperties, Dictionary<string, Folder> folderCache, CancellationToken cancellationToken, DbWriteTiming? timing = null)
         {
             var updated = 0;
+
+            long tPrep0 = timing != null ? Stopwatch.GetTimestamp() : 0;
 
             // These are user-defined metadata and should NOT be overwritten when the user
             // re-scans the images
@@ -202,6 +205,7 @@ namespace DiffusionDeck.Database
             query.Append(string.Join(", ", setList));
             query.Append(" WHERE Path = ? RETURNING Id;");
             var updateQuery = query.ToString();
+            if (timing != null) timing.PrepareTicks += Stopwatch.GetTimestamp() - tPrep0;
 
             foreach (var image in images)
             {
@@ -213,7 +217,7 @@ namespace DiffusionDeck.Database
                 var fileName = Path.GetFileName(image.Path);
 
                 int folderId = 0;
-                if (string.IsNullOrEmpty(dirName) || !EnsureFolderExists(db, dirName, folderCache, out folderId))
+                if (string.IsNullOrEmpty(dirName) || !EnsureFolderExists(db, dirName, folderCache, out folderId, timing))
                 {
                     Logger.Log($"Root folder not found for {dirName}");
                     image.HasError = true;
@@ -224,6 +228,7 @@ namespace DiffusionDeck.Database
                 }
 
 
+                long tBind = timing != null ? Stopwatch.GetTimestamp() : 0;
                 var values = new List<object>();
 
                 foreach (var property in setProperties)
@@ -233,9 +238,11 @@ namespace DiffusionDeck.Database
                 }
 
                 values.Add(image.Path);
+                if (timing != null) timing.PrepareTicks += Stopwatch.GetTimestamp() - tBind;
 
                 try
                 {
+                    long tSql = timing != null ? Stopwatch.GetTimestamp() : 0;
                     var command = db.CreateCommand(updateQuery, values.ToArray());
                     lock (_lock)
                     {
@@ -246,6 +253,7 @@ namespace DiffusionDeck.Database
                             updated += 1;
                         }
                     }
+                    if (timing != null) timing.ImageUpdateSqlTicks += Stopwatch.GetTimestamp() - tSql;
                 }
                 catch (Exception e)
                 {
@@ -258,16 +266,25 @@ namespace DiffusionDeck.Database
 
             }
 
+            long tSampler = timing != null ? Stopwatch.GetTimestamp() : 0;
             QueryBuilder.RegisterSamplers(images.Select(i => i.Sampler));
+            if (timing != null) timing.RegisterSamplersTicks += Stopwatch.GetTimestamp() - tSampler;
 
             return updated;
         }
 
-        public int AddImages(SQLiteConnection db, IEnumerable<Image> images, IEnumerable<string> includeProperties, Dictionary<string, Folder> folderCache, CancellationToken cancellationToken)
+        public int AddImages(SQLiteConnection db, IEnumerable<Image> images, IEnumerable<string> includeProperties, Dictionary<string, Folder> folderCache, CancellationToken cancellationToken, DbWriteTiming? timing = null)
         {
+            var imageList = images as IReadOnlyList<Image> ?? images.ToList();
+            if (imageList.Count == 0)
+            {
+                return 0;
+            }
+
             int added = 0;
 
-            var fieldList = new List<string>();
+            long tPrepStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+            long ensureBefore = timing?.EnsureFolderTicks ?? 0;
 
             var exclude = new string[]
             {
@@ -289,85 +306,103 @@ namespace DiffusionDeck.Database
             exclude = exclude.Except(includeProperties).ToArray();
 
             var properties = typeof(Image).GetProperties().Where(p => !exclude.Contains(p.Name)).ToList();
+            var fieldList = properties.Select(p => p.Name);
+            var insertPrefix = $"INSERT INTO Image ({string.Join(", ", fieldList)}) VALUES ";
+            var propertySet = $"({string.Join(",", properties.Select(_ => "?"))})";
 
-            foreach (var property in properties)
+            if (timing != null)
             {
-                fieldList.Add($"{property.Name}");
+                timing.PrepareTicks += Stopwatch.GetTimestamp() - tPrepStart;
             }
 
-            var propertySet = $"({string.Join(",", properties.Select(p => "?"))})";
-
-            var query = new StringBuilder($"INSERT INTO Image ({string.Join(", ", fieldList)}) VALUES ");
-
-            var valueGroups = new List<string>();
-            var values = new List<object>();
-
-            foreach (var image in images)
+            foreach (var chunk in imageList.Chunk(250))
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
                     break;
                 }
 
-                var dirName = Path.GetDirectoryName(image.Path);
-                var fileName = Path.GetFileName(image.Path);
+                long tChunkPrep = timing != null ? Stopwatch.GetTimestamp() : 0;
+                long chunkEnsureBefore = timing?.EnsureFolderTicks ?? 0;
 
-                int folderId = 0;
-                if (string.IsNullOrEmpty(dirName) || !EnsureFolderExists(db, dirName, folderCache, out folderId))
+                var query = new StringBuilder(insertPrefix);
+                var valueGroups = new List<string>(chunk.Length);
+                var values = new List<object>(chunk.Length * properties.Count);
+
+                foreach (var image in chunk)
                 {
-                    Logger.Log($"Root folder not found for {dirName}");
-                    image.HasError = true;
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    var dirName = Path.GetDirectoryName(image.Path);
+
+                    int folderId = 0;
+                    if (string.IsNullOrEmpty(dirName) || !EnsureFolderExists(db, dirName, folderCache, out folderId, timing))
+                    {
+                        Logger.Log($"Root folder not found for {dirName}");
+                        image.HasError = true;
+                    }
+
+                    image.FolderId = folderId;
+
+                    foreach (var property in properties)
+                    {
+                        var value = property.GetValue(image);
+                        values.Add(value!);
+                    }
+
+                    valueGroups.Add(propertySet);
                 }
 
-                image.FolderId = folderId;
-
-                foreach (var property in properties)
+                if (valueGroups.Count == 0 || cancellationToken.IsCancellationRequested)
                 {
-                    var value = property.GetValue(image);
-
-                    values.Add(value!);
+                    break;
                 }
 
-                valueGroups.Add(propertySet);
-            }
+                query.Append(string.Join(", ", valueGroups));
+                query.Append(" ON CONFLICT (Path) DO NOTHING RETURNING Id;");
 
-            query.Append(string.Join(", ", valueGroups));
-            query.Append(" ON CONFLICT (Path) DO NOTHING RETURNING Id;");
-
-            if (cancellationToken.IsCancellationRequested)
-            {
-                db.Rollback();
-                return 0;
-            }
-
-            try
-            {
-                var command = db.CreateCommand(query.ToString(), values.ToArray());
-
-                List<ReturnId> returnIds;
-
-                lock (_lock)
+                if (timing != null)
                 {
-                    returnIds = command.ExecuteQuery<ReturnId>();
+                    long prepElapsed = (Stopwatch.GetTimestamp() - tChunkPrep) - (timing.EnsureFolderTicks - chunkEnsureBefore);
+                    if (prepElapsed > 0) timing.PrepareTicks += prepElapsed;
                 }
 
-                foreach (var item in images.Zip(returnIds))
+                try
                 {
-                    item.First.Id = item.Second.Id;
+                    long tSql = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    var command = db.CreateCommand(query.ToString(), values.ToArray());
+
+                    List<ReturnId> returnIds;
+
+                    lock (_lock)
+                    {
+                        returnIds = command.ExecuteQuery<ReturnId>();
+                    }
+                    if (timing != null) timing.ImageInsertSqlTicks += Stopwatch.GetTimestamp() - tSql;
+
+                    for (int i = 0; i < valueGroups.Count && i < returnIds.Count; i++)
+                    {
+                        chunk[i].Id = returnIds[i].Id;
+                    }
+
+                    added += returnIds.Count;
                 }
-
-                added = returnIds.Count;
-                QueryBuilder.RegisterSamplers(images.Select(i => i.Sampler));
-
+                catch (Exception e)
+                {
+                    Logger.Log(e.Message);
+                    if (!string.IsNullOrEmpty(e.StackTrace)) Logger.Log(e.StackTrace);
+                    Logger.Log(query.ToString());
+                    Logger.Log(string.Join("\r\n", values));
+                    throw;
+                }
             }
-            catch (Exception e)
-            {
-                Logger.Log(e.Message);
-                if (!string.IsNullOrEmpty(e.StackTrace)) Logger.Log(e.StackTrace);
-                Logger.Log(query.ToString());
-                Logger.Log(string.Join("\r\n", values));
-                throw;
-            }
+
+            long tSampler = timing != null ? Stopwatch.GetTimestamp() : 0;
+            QueryBuilder.RegisterSamplers(imageList.Select(i => i.Sampler));
+            if (timing != null) timing.RegisterSamplersTicks += Stopwatch.GetTimestamp() - tSampler;
 
             return added;
         }

@@ -34,11 +34,18 @@ public partial class DataStore
     {
         var db = new SQLiteConnection(DatabasePath, SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.Create | SQLiteOpenFlags.FullMutex, storeDateTimeAsTicks: true);
         db.BusyTimeout = TimeSpan.FromSeconds(5.0);
-        db.Trace = true;
-        db.Tracer = (args) =>
+        db.ExecuteScalar<string>("PRAGMA synchronous=NORMAL;");
+        db.ExecuteScalar<string>("PRAGMA temp_store=MEMORY;");
+#if DEBUG
+        if (Debugger.IsAttached)
         {
-            Debug.WriteLine(args);
-        };
+            db.Trace = true;
+            db.Tracer = (args) =>
+            {
+                Debug.WriteLine(args);
+            };
+        }
+#endif
         return db;
     }
 
@@ -57,6 +64,7 @@ public partial class DataStore
         }
 
         using var db = OpenConnection();
+        db.ExecuteScalar<string>("PRAGMA journal_mode=WAL;");
 
         var migrations = new Migrations(db);
 

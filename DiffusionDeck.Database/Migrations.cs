@@ -77,10 +77,18 @@ public partial class Migrations
 
                         foreach (var statement in statements)
                         {
-                            if (statement.Trim().Length > 0)
+                            var trimmed = statement.Trim();
+                            if (trimmed.Length > 0)
                             {
-                                var command = _db.CreateCommand(statement);
-                                command.ExecuteNonQuery();
+                                var command = _db.CreateCommand(trimmed);
+                                if (trimmed.StartsWith("PRAGMA ", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    command.ExecuteScalar<string>();
+                                }
+                                else
+                                {
+                                    command.ExecuteNonQuery();
+                                }
                             }
                         }
 

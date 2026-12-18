@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using DiffusionDeck.Database.Models;
 using Microsoft.VisualBasic;
@@ -221,74 +222,109 @@ namespace DiffusionDeck.Database
         //    command.ExecuteNonQuery();
         //}
 
-        public void AddNodes(SQLiteConnection db, IEnumerable<ComfyUINode> nodes, CancellationToken cancellationToken)
+        private const int NodePropertyChunkSize = 500;
+        private static readonly string FullNodePropInsertSql =
+            $"INSERT INTO {nameof(NodeProperty)} (NodeId, Name, Value) VALUES " +
+            string.Join(",", Enumerable.Repeat("(?,?,?)", NodePropertyChunkSize));
+
+        public void AddNodes(SQLiteConnection db, IEnumerable<ComfyUINode> nodes, CancellationToken cancellationToken, DbWriteTiming? timing = null)
         {
-            AddNodesInternal(db, nodes);
+            AddNodesInternal(db, nodes, timing);
         }
 
-        private void AddNodesInternal(SQLiteConnection db, IEnumerable<ComfyUINode> nodes)
+        private void AddNodesInternal(SQLiteConnection db, IEnumerable<ComfyUINode> nodes, DbWriteTiming? timing = null)
         {
-            var nodeQuery = new StringBuilder($"INSERT INTO {nameof(Node)} (ImageId, NodeId, Name) VALUES ");
-
-            var nodeValues = new List<object>();
-            var nodeHolders = new List<string>();
-
-            foreach (var node in nodes)
+            var nodeList = nodes as IReadOnlyList<ComfyUINode> ?? nodes.ToList();
+            if (nodeList.Count == 0)
             {
-                var image = (Image)node.ImageRef!;
-                nodeValues.Add(image.Id);
-                nodeValues.Add(node.Id);
-                nodeValues.Add(node.Name);
-                nodeHolders.Add("(?,?,?)");
+                return;
             }
 
-            nodeQuery.Append(string.Join(",", nodeHolders));
-
-            nodeQuery.Append(" RETURNING Id;");
-
-            var nodeCommand = db.CreateCommand(nodeQuery.ToString(), nodeValues.ToArray());
-
-            var nodeIds = nodeCommand.ExecuteQuery<ReturnId>();
-
-            foreach (var node in nodes.Zip(nodeIds))
+            long tNodeStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+            foreach (var nodeChunk in nodeList.Chunk(1000))
             {
-                node.First.RefId = node.Second.Id;
-            }
+                var nodeQuery = new StringBuilder($"INSERT INTO {nameof(Node)} (ImageId, NodeId, Name) VALUES ");
+                var nodeValues = new object[nodeChunk.Length * 3];
 
-            var nodeProperties = nodes.SelectMany(n => n.Inputs.Select(p => new NodeProperty()
-            {
-                NodeId = n.RefId,
-                Name = p.Name,
-                Value = p.Value?.ToString() ?? string.Empty
-            }));
-
-            // Break up large workflows into smaller chunks
-            foreach (var chunk in nodeProperties.Chunk(100))
-            {
-                var chunkSet = chunk.ToList();
-
-                var propertyQuery = new StringBuilder($"INSERT INTO {nameof(NodeProperty)} (NodeId, Name, Value) VALUES ");
-
-                var propertyValues = new List<object>();
-                var propertyHolders = new List<string>();
-
-                foreach (var property in chunkSet)
+                for (int i = 0; i < nodeChunk.Length; i++)
                 {
-                    propertyValues.Add(property.NodeId);
-                    propertyValues.Add(property.Name);
-                    propertyValues.Add(property.Value);
-                    propertyHolders.Add("(?, ?, ?)");
+                    var node = nodeChunk[i];
+                    var image = (Image)node.ImageRef!;
+                    int offset = i * 3;
+                    nodeValues[offset] = image.Id;
+                    nodeValues[offset + 1] = node.Id;
+                    nodeValues[offset + 2] = node.Name;
+                    if (i > 0) nodeQuery.Append(',');
+                    nodeQuery.Append("(?,?,?)");
                 }
 
-                propertyQuery.Append(string.Join(",", propertyHolders));
+                nodeQuery.Append(" RETURNING Id;");
 
-                var propertyCommand = db.CreateCommand(propertyQuery.ToString(), propertyValues.ToArray());
+                var nodeCommand = db.CreateCommand(nodeQuery.ToString(), nodeValues);
 
+                List<ReturnId> nodeIds;
+                lock (_lock)
+                {
+                    nodeIds = nodeCommand.ExecuteQuery<ReturnId>();
+                }
+
+                for (int i = 0; i < nodeChunk.Length && i < nodeIds.Count; i++)
+                {
+                    nodeChunk[i].RefId = nodeIds[i].Id;
+                }
+            }
+            if (timing != null) timing.NodeInsertTicks += Stopwatch.GetTimestamp() - tNodeStart;
+
+            long tPropStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+            var fullChunkValues = new object[NodePropertyChunkSize * 3];
+            int rowCount = 0;
+
+            foreach (var node in nodeList)
+            {
+                if (node.Inputs == null || node.Inputs.Count == 0) continue;
+
+                foreach (var p in node.Inputs)
+                {
+                    int offset = rowCount * 3;
+                    fullChunkValues[offset] = node.RefId;
+                    fullChunkValues[offset + 1] = p.Name;
+                    fullChunkValues[offset + 2] = p.Value?.ToString() ?? string.Empty;
+                    rowCount++;
+
+                    if (rowCount == NodePropertyChunkSize)
+                    {
+                        var propertyCommand = db.CreateCommand(FullNodePropInsertSql, fullChunkValues);
+                        lock (_lock)
+                        {
+                            propertyCommand.ExecuteNonQuery();
+                        }
+                        if (timing != null) timing.NodePropertyChunks++;
+                        rowCount = 0;
+                    }
+                }
+            }
+
+            if (rowCount > 0)
+            {
+                var tailSql = new StringBuilder($"INSERT INTO {nameof(NodeProperty)} (NodeId, Name, Value) VALUES ");
+                for (int i = 0; i < rowCount; i++)
+                {
+                    if (i > 0) tailSql.Append(',');
+                    tailSql.Append("(?,?,?)");
+                }
+
+                var tailValues = new object[rowCount * 3];
+                Array.Copy(fullChunkValues, tailValues, tailValues.Length);
+
+                var propertyCommand = db.CreateCommand(tailSql.ToString(), tailValues);
                 lock (_lock)
                 {
                     propertyCommand.ExecuteNonQuery();
                 }
+                if (timing != null) timing.NodePropertyChunks++;
             }
+
+            if (timing != null) timing.NodePropertyInsertTicks += Stopwatch.GetTimestamp() - tPropStart;
         }
 
         public class ReturnId
@@ -296,15 +332,16 @@ namespace DiffusionDeck.Database
             public int Id { get; set; }
         }
 
-        public void UpdateNodes(SQLiteConnection db, IReadOnlyCollection<ComfyUINode> nodes, CancellationToken cancellationToken)
+        public void UpdateNodes(SQLiteConnection db, IReadOnlyCollection<ComfyUINode> nodes, CancellationToken cancellationToken, DbWriteTiming? timing = null)
         {
-            DeleteNodesInternal(db, nodes);
+            DeleteNodesInternal(db, nodes, timing);
 
-            AddNodesInternal(db, nodes);
+            AddNodesInternal(db, nodes, timing);
         }
 
-        private void DeleteNodesInternal(SQLiteConnection db, IReadOnlyCollection<ComfyUINode> nodes)
+        private void DeleteNodesInternal(SQLiteConnection db, IReadOnlyCollection<ComfyUINode> nodes, DbWriteTiming? timing = null)
         {
+            long tDelStart = timing != null ? Stopwatch.GetTimestamp() : 0;
             var imageIds = nodes.Select(d => (Image)d.ImageRef!).Select(d => d.Id).Distinct();
 
             InsertIds(db, "DeletedIds", imageIds);
@@ -324,6 +361,7 @@ namespace DiffusionDeck.Database
             {
                 delNodeCommand.ExecuteNonQuery();
             }
+            if (timing != null) timing.NodeDeleteTicks += Stopwatch.GetTimestamp() - tDelStart;
         }
 
         public List<string> GetDistinctNodeNames(int limit = 500)

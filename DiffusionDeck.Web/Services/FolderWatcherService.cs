@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using DiffusionDeck.Database;
 using DiffusionDeck.Database.Models;
 
@@ -156,12 +157,16 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
 
     public void ReloadWatchers()
     {
+        bool debugPerf = _logger.IsEnabled(LogLevel.Debug);
+        long tTotalStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
         var activePaths = new List<string>();
         string? warning = null;
 
         lock (_watcherLock)
         {
+            long tDispose = debugPerf ? Stopwatch.GetTimestamp() : 0;
             DisposeWatchersInternal();
+            long disposeTicks = debugPerf ? Stopwatch.GetTimestamp() - tDispose : 0;
 
             if (_isSuspended || !_settingsService.Current.EnableFolderWatch)
             {
@@ -177,6 +182,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                 var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
+                long tSnap = debugPerf ? Stopwatch.GetTimestamp() : 0;
                 List<Folder> allFolders;
                 try
                 {
@@ -191,6 +197,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                     OnStateChanged?.Invoke();
                     return;
                 }
+                long snapTicks = debugPerf ? Stopwatch.GetTimestamp() - tSnap : 0;
 
                 var excludedPaths = allFolders
                     .Where(f => f.Excluded || f.Archived)
@@ -228,6 +235,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                         continue;
                     }
 
+                    long tRootWatch = debugPerf ? Stopwatch.GetTimestamp() : 0;
                     try
                     {
                         var watcher = new FileSystemWatcher(rootPath)
@@ -257,6 +265,13 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                         {
                             registeredRecursiveRoots.Add(rootPath);
                         }
+
+                        if (debugPerf)
+                        {
+                            double rootMs = (Stopwatch.GetTimestamp() - tRootWatch) * 1000.0 / Stopwatch.Frequency;
+                            _logger.LogDebug("[WatcherPerf] Started watcher for '{Path}' (recursive={Recursive}) in {ElapsedMs:F1}ms",
+                                rootPath, root.Recursive, rootMs);
+                        }
                     }
                     catch (Exception ex)
                     {
@@ -270,6 +285,15 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                 LastWarning = warning;
                 _logger.LogInformation("Active folder watchers reloaded: {Count} ({Paths})",
                     ActiveWatcherCount, string.Join(", ", activePaths));
+
+                if (debugPerf)
+                {
+                    double totalMs = (Stopwatch.GetTimestamp() - tTotalStart) * 1000.0 / Stopwatch.Frequency;
+                    double disposeMs = disposeTicks * 1000.0 / Stopwatch.Frequency;
+                    double snapMs = snapTicks * 1000.0 / Stopwatch.Frequency;
+                    _logger.LogDebug("[WatcherPerf] ReloadWatchers completed in {TotalMs:F1}ms (dispose={DisposeMs:F1}ms, snapshot={SnapMs:F1}ms, active={Count})",
+                        totalMs, disposeMs, snapMs, ActiveWatcherCount);
+                }
             }
         }
 

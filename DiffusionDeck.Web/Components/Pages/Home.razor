@@ -3178,11 +3178,23 @@
     {
         InvokeAsync(() =>
         {
+            bool debugPerf = UiLogger.IsEnabled(LogLevel.Debug);
+            long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             _pendingWatchChanges = 0;
             LoadFolderTree();
+            long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             RefreshUnavailableCount();
+            long t2 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             RunQuery();
+            long t3 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             StateHasChanged();
+            if (debugPerf)
+            {
+                long t4 = System.Diagnostics.Stopwatch.GetTimestamp();
+                double freq = System.Diagnostics.Stopwatch.Frequency;
+                UiLogger.LogDebug("[ScanPerf] UI refresh after scan: total={TotalMs:F1}ms (folderTree={TreeMs:F1}ms, unavailable={UnavailMs:F1}ms, runQuery={QueryMs:F1}ms, stateHasChanged={RenderMs:F1}ms)",
+                    (t4 - t0) * 1000.0 / freq, (t1 - t0) * 1000.0 / freq, (t2 - t1) * 1000.0 / freq, (t3 - t2) * 1000.0 / freq, (t4 - t3) * 1000.0 / freq);
+            }
         });
     }
 

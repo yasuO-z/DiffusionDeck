@@ -101,8 +101,9 @@ public class Metadata
 
 
 
-    public static FileParameters? ReadFromFile(string file, ComfyUIParser parser)
+    public static FileParameters? ReadFromFile(string file, ComfyUIParser parser, MetadataReadTiming? timing = null)
     {
+        long totalStart = timing != null ? Stopwatch.GetTimestamp() : 0;
         FileParameters? fileParameters = null;
 
         try
@@ -113,13 +114,19 @@ public class Metadata
             {
                 try
                 {
-                    fileParameters = Metadata.ReadFromFileInternal(file, parser);
+                    fileParameters = Metadata.ReadFromFileInternal(file, parser, timing);
                     failed = false;
                 }
                 catch (IOException) when (retry < 10)
                 {
                     failed = true;
+                    long retryStart = timing != null ? Stopwatch.GetTimestamp() : 0;
                     Thread.Sleep(500);
+                    if (timing != null)
+                    {
+                        timing.RetryCount++;
+                        timing.RetryWaitTicks += Stopwatch.GetTimestamp() - retryStart;
+                    }
                     retry++;
                 }
             } while (failed);
@@ -136,26 +143,38 @@ public class Metadata
         }
         finally
         {
+            long finStart = timing != null ? Stopwatch.GetTimestamp() : 0;
             fileParameters ??= new FileParameters()
             {
                 NoMetadata = true
             };
 
-            FileInfo fileInfo = new FileInfo(file);
+            if (fileParameters.FileSize <= 0)
+            {
+                FileInfo fileInfo = new FileInfo(file);
+                if (fileInfo.Exists) fileParameters.FileSize = fileInfo.Length;
+            }
             fileParameters.Path = file;
-            fileParameters.FileSize = fileInfo.Length;
 
             var lowerExt = Path.GetExtension(file).ToLowerInvariant();
             if (lowerExt is ".mp4" or ".webm" or ".mov" or ".mkv" or ".m4v")
             {
                 fileParameters.Type = ImageType.Video;
             }
+
+            if (timing != null)
+            {
+                long now = Stopwatch.GetTimestamp();
+                timing.FileSizeBytes = fileParameters.FileSize;
+                timing.FinalizeTicks += now - finStart;
+                timing.TotalTicks = now - totalStart;
+            }
         }
 
         return fileParameters;
     }
 
-    public static FileParameters? ReadFromFileInternal(string file, ComfyUIParser parser)
+    public static FileParameters? ReadFromFileInternal(string file, ComfyUIParser parser, MetadataReadTiming? timing = null)
     {
         ImageType imageType = ImageType.Image;
 
@@ -163,20 +182,17 @@ public class Metadata
 
         var ext = Path.GetExtension(file).ToLowerInvariant();
 
-        using var stream = new MemoryStream();
-        string hash;
-
-        // Read the entire file into memory since we're going to hash it anyway, and also read metadata
-        using (var fileStream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+        long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
+        using var fileStream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536);
+        long streamLength = fileStream.Length;
+        if (timing != null)
         {
-            // Custom copy with hash to avoid reading the entire stream twice
-            hash = fileStream.CopyAndHash(stream).ToHexString();
+            timing.FileReadAndHashTicks += Stopwatch.GetTimestamp() - tOpen;
         }
 
-        stream.Seek(0, SeekOrigin.Begin);
-
         // Some PNGs are JPEGs in disguise, read the magic to make sure we have the correct file type
-        var fileType = GetFileType(stream);
+        long tMagic = timing != null ? Stopwatch.GetTimestamp() : 0;
+        var fileType = GetFileType(fileStream);
 
         if (fileType == FileType.Other)
         {
@@ -190,8 +206,13 @@ public class Metadata
                 fileType = FileType.WebM;
             }
         }
+        if (timing != null)
+        {
+            timing.MagicDetectTicks += Stopwatch.GetTimestamp() - tMagic;
+            timing.FileType = fileType.ToString();
+        }
 
-        stream.Seek(0, SeekOrigin.Begin);
+        fileStream.Seek(0, SeekOrigin.Begin);
         int headerWidth = 0;
         int headerHeight = 0;
 
@@ -202,7 +223,11 @@ public class Metadata
                 {
                     imageType = ImageType.Video;
 
-                    IEnumerable<Directory> directories = WebMMetadataReader.ReadMetadata(stream);
+                    long tContainer = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    IEnumerable<Directory> directories = WebMMetadataReader.ReadMetadata(fileStream);
+                    long tTagStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    if (timing != null) timing.ContainerReadTicks += tTagStart - tContainer;
+                    long comfyBefore = timing?.ComfyParseTicks ?? 0;
 
                     foreach (var directory in directories)
                     {
@@ -212,9 +237,13 @@ public class Metadata
                                 {
                                     foreach (var tag in directory.Tags)
                                     {
-                                        if (tag.Name is "Comment" or "Description" && !string.IsNullOrWhiteSpace(tag.Description))
+                                        if (tag.Name is "Comment" or "Description")
                                         {
-                                            fileParameters = ParseVideoMetadataText(tag.Description, parser);
+                                            var desc = tag.Description;
+                                            if (!string.IsNullOrWhiteSpace(desc))
+                                            {
+                                                fileParameters = ParseVideoMetadataText(desc, parser, timing);
+                                            }
                                         }
                                     }
 
@@ -223,7 +252,17 @@ public class Metadata
                         }
                     }
 
-                    TryEnrichVideoMetadataWithFfprobe(file, parser, ref fileParameters, ref headerWidth, ref headerHeight);
+                    if (timing != null)
+                    {
+                        long tagElapsed = (Stopwatch.GetTimestamp() - tTagStart) - (timing.ComfyParseTicks - comfyBefore);
+                        if (tagElapsed > 0) timing.TagParseTicks += tagElapsed;
+                    }
+
+                    TryEnrichVideoMetadataWithFfprobe(file, parser, ref fileParameters, ref headerWidth, ref headerHeight, timing);
+                    if (timing != null && fileParameters != null && timing.DetectedFormat == "None")
+                    {
+                        timing.DetectedFormat = "Video";
+                    }
 
                     break;
                 }
@@ -231,7 +270,11 @@ public class Metadata
                 {
                     imageType = ImageType.Video;
 
-                    IEnumerable<Directory> directories = QuickTimeMetadataReader.ReadMetadata(stream);
+                    long tContainer = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    IEnumerable<Directory> directories = QuickTimeMetadataReader.ReadMetadata(fileStream);
+                    long tTagStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    if (timing != null) timing.ContainerReadTicks += tTagStart - tContainer;
+                    long comfyBefore = timing?.ComfyParseTicks ?? 0;
 
                     foreach (var directory in directories)
                     {
@@ -265,9 +308,13 @@ public class Metadata
                                 {
                                     foreach (var tag in directory.Tags)
                                     {
-                                        if (tag.Name is "Comment" or "Description" && !string.IsNullOrWhiteSpace(tag.Description))
+                                        if (tag.Name is "Comment" or "Description")
                                         {
-                                            fileParameters ??= ParseVideoMetadataText(tag.Description, parser);
+                                            var desc = tag.Description;
+                                            if (!string.IsNullOrWhiteSpace(desc))
+                                            {
+                                                fileParameters ??= ParseVideoMetadataText(desc, parser, timing);
+                                            }
                                         }
                                     }
 
@@ -276,216 +323,58 @@ public class Metadata
                         }
                     }
 
-                    TryEnrichVideoMetadataWithFfprobe(file, parser, ref fileParameters, ref headerWidth, ref headerHeight);
+                    if (timing != null)
+                    {
+                        long tagElapsed = (Stopwatch.GetTimestamp() - tTagStart) - (timing.ComfyParseTicks - comfyBefore);
+                        if (tagElapsed > 0) timing.TagParseTicks += tagElapsed;
+                    }
+
+                    TryEnrichVideoMetadataWithFfprobe(file, parser, ref fileParameters, ref headerWidth, ref headerHeight, timing);
+                    if (timing != null && fileParameters != null && timing.DetectedFormat == "None")
+                    {
+                        timing.DetectedFormat = "Video";
+                    }
 
                     break;
                 }
             case FileType.PNG:
                 {
-                    IEnumerable<Directory> directories = PngMetadataReader.ReadMetadata(stream);
+                    bool hasExifChunk = PngFastReader.Read(fileStream, file, parser, timing, out fileParameters, out headerWidth, out headerHeight);
 
-                    var format = MetaFormat.Unknown;
-
-                    decimal aestheticScore = 0;
-
-                    //string tagData = null;
-
-                    foreach (var directory in directories)
+                    if (fileParameters == null && hasExifChunk)
                     {
-                        switch (directory.Name)
+                        long tExifContainer = timing != null ? Stopwatch.GetTimestamp() : 0;
+                        fileStream.Seek(0, SeekOrigin.Begin);
+                        IEnumerable<Directory> directories = PngMetadataReader.ReadMetadata(fileStream);
+                        long tExifTag = timing != null ? Stopwatch.GetTimestamp() : 0;
+                        if (timing != null) timing.ContainerReadTicks += tExifTag - tExifContainer;
+
+                        foreach (var directory in directories)
                         {
-                            case "PNG-IHDR":
-                                {
-                                    foreach (var tag in directory.Tags)
-                                    {
-                                        switch (tag.Name)
-                                        {
-                                            case "Image Width":
-                                                if (TryParsePositiveInt(tag.Description, out var w))
-                                                {
-                                                    headerWidth = w;
-                                                }
-                                                break;
-                                            case "Image Height":
-                                                if (TryParsePositiveInt(tag.Description, out var h))
-                                                {
-                                                    headerHeight = h;
-                                                }
-                                                break;
-                                        }
-                                    }
-                                    break;
-                                }
-                            case "PNG-tEXt":
-                            case "PNG-iTXt":
-                                {
-                                    foreach (var tag in directory.Tags)
-                                    {
-                                        if (tag.Name == "Textual Data" && tag.Description != null)
-                                        {
-                                            if (tag.Description.StartsWith("parameters:"))
-                                            {
-                                                if (fileParameters == null)
-                                                {
-                                                    var payload = tag.Description.Substring("parameters:".Length).Trim();
-                                                    var isJson = payload.StartsWith("{");
-                                                    if (isJson)
-                                                    {
-                                                        if (tag.Description.Contains("sui_image_params"))
-                                                        {
-                                                            fileParameters = ReadStableSwarmParameters(tag.Description);
-                                                            format = MetaFormat.SwarmUI;
-                                                        }
-                                                        else
-                                                        {
-                                                            try
-                                                            {
-                                                                fileParameters = ReadRuinedFooocusParameters(tag.Description);
-                                                                format = MetaFormat.RuinedFooocus;
-                                                            }
-                                                            catch (Exception)
-                                                            {
-                                                                fileParameters = ReadA111Parameters(tag.Description);
-                                                                format = MetaFormat.A1111;
-                                                            }
-                                                        }
-                                                    }
-                                                    else
-                                                    {
-                                                        fileParameters = ReadA111Parameters(tag.Description);
-                                                        format = MetaFormat.A1111;
-                                                    }
-                                                }
-                                            }
-                                            else if (tag.Description.StartsWith("Comment:"))
-                                            {
-
-                                                if (fileParameters == null)
-                                                {
-                                                    if (directory.Tags.Any(t => t.Description == "Software: NovelAI") || directories.Any(d => d.Tags.Any(t => t.Description == "Software: NovelAI")))
-                                                    {
-                                                        format = MetaFormat.NovelAI;
-                                                        fileParameters = ReadNovelAIParameters(file, directories);
-                                                    }
-                                                    else
-                                                    {
-                                                        format = MetaFormat.FooocusMRE;
-                                                        fileParameters = ReadFooocusMREParameters(tag.Description);
-                                                    }
-                                                }
-                                            }
-                                            else if (tag.Description == "Software: NovelAI")
-                                            {
-                                                if (fileParameters == null)
-                                                {
-                                                    format = MetaFormat.NovelAI;
-                                                    fileParameters = ReadNovelAIParameters(file, directories);
-                                                }
-                                            }
-                                            else if (tag.Description.StartsWith("Dream: "))
-                                            {
-                                                format = MetaFormat.InvokeAI;
-                                                fileParameters = ReadInvokeAIParameters(file, tag.Description);
-                                            }
-                                            else if (tag.Description.StartsWith("sd-metadata: "))
-                                            {
-                                                format = MetaFormat.InvokeAINew;
-                                                fileParameters = ReadInvokeAIParametersNew(file, tag.Description);
-                                            }
-                                            else if (tag.Description.StartsWith("invokeai_metadata: "))
-                                            {
-                                                format = MetaFormat.InvokeAI2;
-                                                fileParameters = ReadInvokeAIParameters2(file, tag.Description);
-                                            }
-                                            else if (tag.Description.StartsWith("prompt: "))
-                                            {
-                                                var isJson = tag.Description.Substring("prompt: ".Length).Trim().StartsWith("{");
-                                                format = isJson ? MetaFormat.ComfyUI : MetaFormat.EasyDiffusion;
-                                                var tempParameters = isJson ? ReadComfyUIParameters(tag.Description, parser) : ReadEasyDiffusionParameters(file, directories);
-
-                                                if (fileParameters == null)
-                                                {
-                                                    fileParameters = tempParameters;
-                                                }
-                                                else
-                                                {
-                                                    fileParameters.WorkflowId = tempParameters.WorkflowId;
-                                                    fileParameters.Workflow = tempParameters.Workflow;
-                                                    fileParameters.Nodes = tempParameters.Nodes;
-                                                }
-                                            }
-                                            else if (tag.Description.StartsWith("workflow: ") && fileParameters == null)
-                                            {
-                                                var wfJson = tag.Description.Substring("workflow: ".Length).Trim();
-                                                if (wfJson.StartsWith("{"))
-                                                {
-                                                    format = MetaFormat.ComfyUI;
-                                                    fileParameters = ReadComfyUIParameters(wfJson, parser, true);
-                                                }
-                                            }
-                                            else if (tag.Description.StartsWith("Score:"))
-                                            {
-                                                decimal.TryParse(tag.Description[6..], NumberStyles.Any, CultureInfo.InvariantCulture, out aestheticScore);
-                                            }
-                                            else if (tag.Description.StartsWith("aesthetic_score:"))
-                                            {
-                                                decimal.TryParse(tag.Description[16..], NumberStyles.Any, CultureInfo.InvariantCulture, out aestheticScore);
-                                            }
-
-                                        }
-                                    }
-
-                                    break;
-                                }
-                            case "Exif SubIFD":
-                                {
-                                    foreach (var tag in directory.Tags)
-                                    {
-                                        if (tag.Name == "User Comment" && !string.IsNullOrEmpty(tag.Description))
-                                        {
-                                            format = MetaFormat.A1111;
-                                            fileParameters = ReadA111Parameters(tag.Description);
-                                        }
-                                    }
-
-                                    break;
-                                }
-                        }
-                    }
-
-
-                    if (aestheticScore > 0)
-                    {
-                        fileParameters ??= new FileParameters();
-                        fileParameters.AestheticScore = aestheticScore;
-                        if (fileParameters.OtherParameters == null)
-                        {
-                            fileParameters.OtherParameters = $"aesthetic_score: {fileParameters.AestheticScore}";
-                        }
-                        else
-                        {
-                            fileParameters.OtherParameters += $"\naesthetic_score: {fileParameters.AestheticScore}";
-                        }
-                    }
-
-
-                    if (fileParameters != null && (fileParameters.Width == 0 || fileParameters.Height == 0))
-                    {
-                        var imageMetaData = directories.FirstOrDefault(d => d.Name == "PNG-IHDR");
-                        if (imageMetaData != null)
-                        {
-                            foreach (var tag in imageMetaData.Tags)
+                            if (directory.Name == "Exif SubIFD")
                             {
-                                if (tag.Name == "Image Width" && TryParsePositiveInt(tag.Description, out var width))
+                                foreach (var tag in directory.Tags)
                                 {
-                                    fileParameters.Width = width;
-                                }
-                                else if (tag.Name == "Image Height" && TryParsePositiveInt(tag.Description, out var height))
-                                {
-                                    fileParameters.Height = height;
+                                    if (tag.Name == "User Comment")
+                                    {
+                                        var desc = tag.Description;
+                                        if (!string.IsNullOrEmpty(desc))
+                                        {
+                                            fileParameters = ReadA111Parameters(desc);
+                                            if (timing != null) timing.DetectedFormat = nameof(MetaFormat.A1111);
+                                        }
+                                    }
                                 }
                             }
                         }
+
+                        if (fileParameters != null && (fileParameters.Width == 0 || fileParameters.Height == 0))
+                        {
+                            if (headerWidth > 0) fileParameters.Width = headerWidth;
+                            if (headerHeight > 0) fileParameters.Height = headerHeight;
+                        }
+
+                        if (timing != null) timing.TagParseTicks += Stopwatch.GetTimestamp() - tExifTag;
                     }
 
                     break;
@@ -495,7 +384,11 @@ public class Metadata
                 {
                     var format = MetaFormat.Unknown;
 
-                    IEnumerable<Directory> directories = JpegMetadataReader.ReadMetadata(stream);
+                    long tContainer = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    IEnumerable<Directory> directories = JpegMetadataReader.ReadMetadata(fileStream);
+                    long tTagStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    if (timing != null) timing.ContainerReadTicks += tTagStart - tContainer;
+                    long comfyBefore = timing?.ComfyParseTicks ?? 0;
 
                     try
                     {
@@ -510,7 +403,7 @@ public class Metadata
                                     {
                                         case "User Comment":
                                             var description = tag.Description;
-                                            if (description is not null && description.Contains("sui_image_params"))
+                                            if (description is not null && description.Contains("sui_image_params", StringComparison.Ordinal))
                                             {
                                                 fileParameters = ReadStableSwarmParameters(description);
                                             }
@@ -524,8 +417,12 @@ public class Metadata
                                 {
                                     switch (tag.Name)
                                     {
-                                        case "Software" when tag.Description is not null && tag.Description.StartsWith("Fooocus"):
-                                            isFoocus = true;
+                                        case "Software":
+                                            var swDesc = tag.Description;
+                                            if (swDesc is not null && swDesc.StartsWith("Fooocus", StringComparison.Ordinal))
+                                            {
+                                                isFoocus = true;
+                                            }
                                             break;
 
                                         case "Makernote":
@@ -541,24 +438,25 @@ public class Metadata
                                             break;
 
                                         case "User Comment":
+                                            var ucDesc = tag.Description;
                                             if (isFoocus)
                                             {
-                                                if (tag.Description is not null)
+                                                if (ucDesc is not null)
                                                 {
                                                     fileParameters = format switch
                                                     {
-                                                        MetaFormat.Fooocus => ReadFooocusParameters(tag.Description),
-                                                        MetaFormat.A1111 => ReadA111Parameters(tag.Description),
+                                                        MetaFormat.Fooocus => ReadFooocusParameters(ucDesc),
+                                                        MetaFormat.A1111 => ReadA111Parameters(ucDesc),
                                                         _ => fileParameters
                                                     };
                                                 }
                                             }
                                             else
                                             {
-                                                if (tag.Description is not null && tag.Description.StartsWith("{\"prompt\":"))
+                                                if (ucDesc is not null && ucDesc.StartsWith("{\"prompt\":", StringComparison.Ordinal))
                                                 {
                                                     format = MetaFormat.ComfyUI;
-                                                    var tempParameters = ReadComfyUIParameters(tag.Description, parser, true);
+                                                    var tempParameters = ReadComfyUIParameters(ucDesc, parser, true, timing);
 
                                                     if (fileParameters == null)
                                                     {
@@ -592,12 +490,23 @@ public class Metadata
                         Logger.Log($"An error occurred while reading {file}: {e.Message}\r\n\r\n{e.StackTrace}");
                     }
 
+                    if (timing != null)
+                    {
+                        long tagElapsed = (Stopwatch.GetTimestamp() - tTagStart) - (timing.ComfyParseTicks - comfyBefore);
+                        if (tagElapsed > 0) timing.TagParseTicks += tagElapsed;
+                        if (fileParameters != null && format != MetaFormat.Unknown) timing.DetectedFormat = format.ToString();
+                    }
+
                     break;
                 }
 
             case FileType.WebP:
                 {
-                    IEnumerable<Directory> directories = WebPMetadataReader.ReadMetadata(stream);
+                    long tContainer = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    IEnumerable<Directory> directories = WebPMetadataReader.ReadMetadata(fileStream);
+                    long tTagStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    if (timing != null) timing.ContainerReadTicks += tTagStart - tContainer;
+                    long comfyBefore = timing?.ComfyParseTicks ?? 0;
 
                     try
                     {
@@ -611,50 +520,58 @@ public class Metadata
                                     switch (tag.Name)
                                     {
                                         case "Make":
-                                           // The workflow is stored in the Make tag.
-                                           if (!string.IsNullOrEmpty(tag.Description))
-                                           {
-                                               try
-                                               {
-                                                   // Check if it is JSON format
-                                                   var trimmedMake = tag.Description.Trim();
-                                                   if (trimmedMake.StartsWith("workflow:"))
-                                                   {
-                                                       var makeData = trimmedMake.Substring("workflow:".Length).TrimStart();
-                                                       if (makeData.StartsWith("{"))
-                                                       {
-                                                           fileParameters ??= new FileParameters();
-                                                           fileParameters.Workflow = makeData;
-
-                                                           var root = JsonDocument.Parse(makeData);
-                                                           fileParameters.WorkflowId = GetHashCode(root.RootElement).ToString("X");
-
-                                                           var pnodes = parser.Parse(fileParameters.WorkflowId, fileParameters.Workflow);
-                                                           fileParameters.Nodes = pnodes;
-                                                       }
-                                                   }
-                                               }
-                                               catch (Exception e)
-                                               {
-                                                   Logger.Log($"Error parsing Make tag as ComfyUI workflow: {e.Message}");
-                                               }
-                                           }
-                                           break;
-
-                                        case "Model":
-                                            // The Model tag contains prompt data
-                                            if (!string.IsNullOrEmpty(tag.Description))
+                                            // The workflow is stored in the Make tag.
+                                            var makeDesc = tag.Description;
+                                            if (!string.IsNullOrEmpty(makeDesc))
                                             {
                                                 try
                                                 {
                                                     // Check if it is JSON format
-                                                    var trimmedModel = tag.Description.Trim();
-                                                    if (trimmedModel.StartsWith("prompt:"))
+                                                    var trimmedMake = makeDesc.Trim();
+                                                    if (trimmedMake.StartsWith("workflow:", StringComparison.Ordinal))
+                                                    {
+                                                        var makeData = trimmedMake.Substring("workflow:".Length).TrimStart();
+                                                        if (makeData.StartsWith("{", StringComparison.Ordinal))
+                                                        {
+                                                            long tComfy = timing != null ? Stopwatch.GetTimestamp() : 0;
+                                                            fileParameters ??= new FileParameters();
+                                                            fileParameters.Workflow = makeData;
+
+                                                            var root = JsonDocument.Parse(makeData);
+                                                            fileParameters.WorkflowId = GetHashCode(root.RootElement).ToString("X");
+
+                                                            var pnodes = parser.Parse(fileParameters.WorkflowId, fileParameters.Workflow);
+                                                            fileParameters.Nodes = pnodes;
+                                                            if (timing != null)
+                                                            {
+                                                                timing.ComfyParseTicks += Stopwatch.GetTimestamp() - tComfy;
+                                                                timing.DetectedFormat = nameof(MetaFormat.ComfyUI);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                catch (Exception e)
+                                                {
+                                                    Logger.Log($"Error parsing Make tag as ComfyUI workflow: {e.Message}");
+                                                }
+                                            }
+                                            break;
+
+                                        case "Model":
+                                            // The Model tag contains prompt data
+                                            var modelDesc = tag.Description;
+                                            if (!string.IsNullOrEmpty(modelDesc))
+                                            {
+                                                try
+                                                {
+                                                    // Check if it is JSON format
+                                                    var trimmedModel = modelDesc.Trim();
+                                                    if (trimmedModel.StartsWith("prompt:", StringComparison.Ordinal))
                                                     {
                                                         var modelData = trimmedModel.Substring("prompt:".Length).TrimStart();
-                                                        if (modelData.StartsWith("{"))
+                                                        if (modelData.StartsWith("{", StringComparison.Ordinal))
                                                         {
-                                                            var tempParameters = ReadComfyUIParameters($"prompt: {modelData}", parser, false);
+                                                            var tempParameters = ReadComfyUIParameters(modelData, parser, true, timing);
 
                                                             if (fileParameters == null)
                                                             {
@@ -689,9 +606,10 @@ public class Metadata
                                 {
                                     if (tag.Name == "User Comment")
                                     {
-                                        if (tag.Description is not null && tag.Description.StartsWith("{\"prompt\":"))
+                                        var ucDesc = tag.Description;
+                                        if (ucDesc is not null && ucDesc.StartsWith("{\"prompt\":", StringComparison.Ordinal))
                                         {
-                                            var tempParameters = ReadComfyUIParameters(tag.Description, parser, true);
+                                            var tempParameters = ReadComfyUIParameters(ucDesc, parser, true, timing);
 
                                             if (fileParameters == null)
                                             {
@@ -720,6 +638,13 @@ public class Metadata
                         Logger.Log($"An error occurred while reading {file}: {e.Message}\r\n\r\n{e.StackTrace}");
                     }
 
+                    if (timing != null)
+                    {
+                        long tagElapsed = (Stopwatch.GetTimestamp() - tTagStart) - (timing.ComfyParseTicks - comfyBefore);
+                        if (tagElapsed > 0) timing.TagParseTicks += tagElapsed;
+                        if (fileParameters != null && timing.DetectedFormat == "None") timing.DetectedFormat = nameof(MetaFormat.A1111);
+                    }
+
                     break;
                 }
         }
@@ -727,6 +652,7 @@ public class Metadata
         // Nothing matched and we still don't have any metadata
         if (fileParameters == null)
         {
+            long tTxt = timing != null ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 // Check if there is a .TXT metadata file (Automatic1111)
@@ -759,16 +685,55 @@ public class Metadata
             {
                 Logger.Log($"An error occurred while reading {file}: {e.Message}\r\n\r\n{e.StackTrace}");
             }
+            if (timing != null)
+            {
+                timing.TxtFallbackTicks += Stopwatch.GetTimestamp() - tTxt;
+                if (fileParameters != null) timing.DetectedFormat = "TxtFallback";
+            }
         }
+
+        byte[]? fullPngBytes = null;
 
         // Try to read from Stealth Alpha channel if PNG
         if (fileParameters == null && fileType == FileType.PNG)
         {
-            stream.Seek(0, SeekOrigin.Begin);
-            var metadata = StealthPng.Read(stream);
-            if (!string.IsNullOrWhiteSpace(metadata))
+            if (streamLength > 0 && streamLength <= 256 * 1024 * 1024)
             {
-                fileParameters = ReadA111Parameters(metadata);
+                long tReadPng = timing != null ? Stopwatch.GetTimestamp() : 0;
+                fullPngBytes = GC.AllocateUninitializedArray<byte>((int)streamLength);
+                fileStream.Seek(0, SeekOrigin.Begin);
+                fileStream.ReadExactly(fullPngBytes);
+                if (timing != null) timing.FileReadAndHashTicks += Stopwatch.GetTimestamp() - tReadPng;
+
+                long tStealth = timing != null ? Stopwatch.GetTimestamp() : 0;
+                if (timing != null) timing.StealthPngInvoked = true;
+                using var stealthMs = new MemoryStream(fullPngBytes, writable: false);
+                var metadata = StealthPng.Read(stealthMs);
+                if (!string.IsNullOrWhiteSpace(metadata))
+                {
+                    fileParameters = ReadA111Parameters(metadata);
+                }
+                if (timing != null)
+                {
+                    timing.StealthPngTicks += Stopwatch.GetTimestamp() - tStealth;
+                    if (fileParameters != null) timing.DetectedFormat = "StealthPng";
+                }
+            }
+            else
+            {
+                long tStealth = timing != null ? Stopwatch.GetTimestamp() : 0;
+                if (timing != null) timing.StealthPngInvoked = true;
+                fileStream.Seek(0, SeekOrigin.Begin);
+                var metadata = StealthPng.Read(fileStream);
+                if (!string.IsNullOrWhiteSpace(metadata))
+                {
+                    fileParameters = ReadA111Parameters(metadata);
+                }
+                if (timing != null)
+                {
+                    timing.StealthPngTicks += Stopwatch.GetTimestamp() - tStealth;
+                    if (fileParameters != null) timing.DetectedFormat = "StealthPng";
+                }
             }
         }
 
@@ -776,10 +741,19 @@ public class Metadata
         {
             fileParameters = new FileParameters();
             fileParameters.NoMetadata = true;
-            fileParameters.Hash = hash;
-        }
 
-        stream.Seek(0, SeekOrigin.Begin);
+            long tHash = timing != null ? Stopwatch.GetTimestamp() : 0;
+            if (fullPngBytes != null)
+            {
+                fileParameters.Hash = Hashing.CalculateXxHash128(fullPngBytes);
+            }
+            else
+            {
+                fileStream.Seek(0, SeekOrigin.Begin);
+                fileParameters.Hash = Hashing.CalculateXxHash128(fileStream);
+            }
+            if (timing != null) timing.FileReadAndHashTicks += Stopwatch.GetTimestamp() - tHash;
+        }
 
         if (headerWidth > 0 && headerHeight > 0)
         {
@@ -790,7 +764,23 @@ public class Metadata
         {
             if (imageType == ImageType.Image)
             {
-                var (width, height) = GetImageSize(stream);
+                long tImgSize = timing != null ? Stopwatch.GetTimestamp() : 0;
+                if (timing != null) timing.ImageSizeInvoked = true;
+                int width, height;
+                if (fullPngBytes != null)
+                {
+                    using var sizeMs = new MemoryStream(fullPngBytes, writable: false);
+                    (width, height) = GetImageSize(sizeMs);
+                }
+                else
+                {
+                    fileStream.Seek(0, SeekOrigin.Begin);
+                    (width, height) = GetImageSize(fileStream);
+                }
+                if (timing != null)
+                {
+                    timing.ImageSizeTicks += Stopwatch.GetTimestamp() - tImgSize;
+                }
 
                 fileParameters.Width = width;
                 fileParameters.Height = height;
@@ -798,6 +788,7 @@ public class Metadata
         }
 
         fileParameters.Type = imageType;
+        fileParameters.FileSize = streamLength;
 
         return fileParameters;
     }
@@ -824,7 +815,7 @@ public class Metadata
                || !string.IsNullOrWhiteSpace(fp.OtherParameters);
     }
 
-    private static FileParameters? ParseVideoMetadataText(string rawText, ComfyUIParser parser)
+    private static FileParameters? ParseVideoMetadataText(string rawText, ComfyUIParser parser, MetadataReadTiming? timing = null)
     {
         var trimmed = rawText.Trim();
         if (string.IsNullOrEmpty(trimmed)) return null;
@@ -840,7 +831,7 @@ public class Metadata
                 catch { }
             }
 
-            var comfy = ReadComfyUIParameters(trimmed, parser, true);
+            var comfy = ReadComfyUIParameters(trimmed, parser, true, timing);
             if (comfy.Nodes is { Count: > 0 } || !string.IsNullOrWhiteSpace(comfy.Workflow))
             {
                 return comfy;
@@ -857,7 +848,7 @@ public class Metadata
             var payload = trimmed.Substring("prompt:".Length).Trim();
             if (payload.StartsWith("{"))
             {
-                return ReadComfyUIParameters(payload, parser, true);
+                return ReadComfyUIParameters(payload, parser, true, timing);
             }
         }
 
@@ -879,12 +870,17 @@ public class Metadata
         ComfyUIParser parser,
         ref FileParameters? fileParameters,
         ref int headerWidth,
-        ref int headerHeight)
+        ref int headerHeight,
+        MetadataReadTiming? timing = null)
     {
         if (HasExtractedMetadata(fileParameters) && headerWidth > 0 && headerHeight > 0)
         {
             return;
         }
+
+        long tFfprobe = timing != null ? Stopwatch.GetTimestamp() : 0;
+        long comfyBefore = timing?.ComfyParseTicks ?? 0;
+        if (timing != null) timing.FfprobeInvoked = true;
 
         try
         {
@@ -973,7 +969,7 @@ public class Metadata
             {
                 if (tags.TryGetValue(key, out var raw) && !string.IsNullOrWhiteSpace(raw))
                 {
-                    var parsed = ParseVideoMetadataText(raw, parser);
+                    var parsed = ParseVideoMetadataText(raw, parser, timing);
                     if (HasExtractedMetadata(parsed))
                     {
                         fileParameters = parsed;
@@ -1016,6 +1012,14 @@ public class Metadata
         {
             Logger.Log($"ffprobe metadata fallback failed for {file}: {ex.Message}");
         }
+        finally
+        {
+            if (timing != null)
+            {
+                long elapsed = (Stopwatch.GetTimestamp() - tFfprobe) - (timing.ComfyParseTicks - comfyBefore);
+                if (elapsed > 0) timing.FfprobeTicks += elapsed;
+            }
+        }
     }
 
     private static FileParameters DetectAndReadMetaType(string parameters)
@@ -1035,7 +1039,7 @@ public class Metadata
         return metadata.Contains("\nWidth:") && metadata.Contains("\nHeight:") && metadata.Contains("\nSeed:");
     }
 
-    private static FileParameters ReadInvokeAIParameters(string file, string description)
+    internal static FileParameters ReadInvokeAIParameters(string file, string description)
     {
         var command = description.Substring("Dream: ".Length);
 
@@ -1087,6 +1091,61 @@ public class Metadata
     }
 
 
+
+    internal static FileParameters ReadEasyDiffusionParametersFromTags(List<(string Key, string Value)> tags)
+    {
+        var fp = new FileParameters();
+        var workflowBuilder = new StringBuilder();
+
+        string? FindTagValue(string key)
+        {
+            for (int i = 0; i < tags.Count; i++)
+            {
+                if (string.Equals(tags[i].Key, key, StringComparison.Ordinal))
+                {
+                    workflowBuilder.AppendLine($"{key}: {tags[i].Value}");
+                    return tags[i].Value;
+                }
+            }
+            return null;
+        }
+
+        decimal GetDecimalTag(string key)
+        {
+            var value = FindTagValue(key);
+            return value != null && decimal.TryParse(value, NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0m;
+        }
+
+        long GetLongTag(string key)
+        {
+            var value = FindTagValue(key);
+            return value != null && long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
+        }
+
+        int GetIntTag(string key)
+        {
+            var value = FindTagValue(key);
+            return value != null && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
+        }
+
+        fp.Prompt = FindTagValue("prompt");
+        fp.NegativePrompt = FindTagValue("negative_prompt");
+        fp.Width = GetIntTag("width");
+        fp.Height = GetIntTag("height");
+        fp.Steps = GetIntTag("num_inference_steps");
+        fp.CFGScale = GetDecimalTag("guidance_scale");
+        fp.Seed = GetLongTag("seed");
+        fp.Sampler = FindTagValue("sampler_name");
+        fp.Model = FindTagValue("use_stable_diffusion_model");
+
+        fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
+
+        var workflow = workflowBuilder.ToString();
+        fp.WorkflowId = workflow.GetHashCode().ToString("X");
+        fp.Workflow = workflow;
+
+        return fp;
+    }
 
     private static FileParameters ReadEasyDiffusionParameters(string file, IEnumerable<Directory> directories)
     {
@@ -1197,8 +1256,9 @@ public class Metadata
 
 
 
-    private static FileParameters ReadComfyUIParameters(string description, ComfyUIParser parser, bool isProperJson = false)
+    internal static FileParameters ReadComfyUIParameters(string description, ComfyUIParser parser, bool isProperJson = false, MetadataReadTiming? timing = null)
     {
+        long tStart = timing != null ? Stopwatch.GetTimestamp() : 0;
         var fp = new FileParameters();
 
         try
@@ -1208,7 +1268,10 @@ public class Metadata
                 var json = description.Substring("prompt: ".Length);
 
                 // fix for errant nodes
-                json = json.Replace("NaN", "null");
+                if (json.Contains("NaN", StringComparison.Ordinal))
+                {
+                    json = json.Replace("NaN", "null", StringComparison.Ordinal);
+                }
 
                 fp.Workflow = json;
 
@@ -1221,7 +1284,9 @@ public class Metadata
             }
             else
             {
-                var json = description.Replace("NaN", "null");
+                var json = description.Contains("NaN", StringComparison.Ordinal)
+                    ? description.Replace("NaN", "null", StringComparison.Ordinal)
+                    : description;
                 fp.Workflow = json;
 
                 var root = JsonDocument.Parse(json);
@@ -1232,6 +1297,10 @@ public class Metadata
                 fp.Nodes = pnodes;
             }
 
+            if (timing != null)
+            {
+                timing.DetectedFormat = nameof(MetaFormat.ComfyUI);
+            }
 
             return fp;
         }
@@ -1240,9 +1309,16 @@ public class Metadata
             Logger.Log($"ComfyUI metadata parse error: {ex.Message}");
             return fp;
         }
+        finally
+        {
+            if (timing != null)
+            {
+                timing.ComfyParseTicks += Stopwatch.GetTimestamp() - tStart;
+            }
+        }
     }
 
-    private static FileParameters ReadInvokeAIParametersNew(string file, string description)
+    internal static FileParameters ReadInvokeAIParametersNew(string file, string description)
     {
         var json = description.Substring("sd-metadata: ".Length);
 
@@ -1279,7 +1355,7 @@ public class Metadata
         return fp;
     }
 
-    private static FileParameters ReadInvokeAIParameters2(string file, string description)
+    internal static FileParameters ReadInvokeAIParameters2(string file, string description)
     {
         var json = description.Substring("invokeai_metadata: ".Length);
 
@@ -1305,6 +1381,89 @@ public class Metadata
     }
 
 
+    private static readonly Regex NovelAiHashRegex = new("[0-9A-F]{8}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    internal static FileParameters ReadNovelAIParametersFromTags(string file, List<(string Key, string Value)> tags, int headerWidth, int headerHeight)
+    {
+        var fileParameters = new FileParameters
+        {
+            Path = file,
+            Width = headerWidth,
+            Height = headerHeight
+        };
+
+        var workflowBuilder = new StringBuilder();
+        string? descriptionValue = null;
+        string? sourceValue = null;
+        string? commentValue = null;
+
+        for (int i = 0; i < tags.Count; i++)
+        {
+            var (key, val) = tags[i];
+            if (descriptionValue == null && string.Equals(key, "Description", StringComparison.Ordinal))
+            {
+                descriptionValue = val;
+            }
+            else if (sourceValue == null && string.Equals(key, "Source", StringComparison.Ordinal))
+            {
+                sourceValue = val;
+            }
+            else if (commentValue == null && string.Equals(key, "Comment", StringComparison.Ordinal))
+            {
+                commentValue = val;
+            }
+        }
+
+        if (descriptionValue != null)
+        {
+            workflowBuilder.AppendLine($"Description: {descriptionValue}");
+            fileParameters.Prompt = descriptionValue.TrimStart();
+        }
+
+        if (sourceValue != null)
+        {
+            var match = NovelAiHashRegex.Match(sourceValue);
+            if (match.Success)
+            {
+                workflowBuilder.AppendLine($"Source: {sourceValue}");
+                fileParameters.ModelHash = match.Groups[0].Value;
+            }
+        }
+
+        var propList = new List<string>();
+
+        if (commentValue != null)
+        {
+            workflowBuilder.AppendLine($"Comment: {commentValue}");
+
+            var json = JsonDocument.Parse(commentValue.TrimStart());
+
+            fileParameters.Steps = json.RootElement.GetProperty("steps").GetInt32();
+            fileParameters.Sampler = json.RootElement.GetProperty("sampler").GetString();
+            fileParameters.Seed = json.RootElement.GetProperty("seed").GetInt64();
+            fileParameters.CFGScale = json.RootElement.GetProperty("scale").GetDecimal();
+
+            foreach (var property in json.RootElement.EnumerateObject())
+            {
+                if (property.Name != "uc" && property.Name != "prompt")
+                {
+                    propList.Add($"{property.Name}: {property.Value.ToString()}");
+                }
+            }
+
+            fileParameters.NegativePrompt = json.RootElement.GetProperty("uc").GetString();
+        }
+
+        propList.Add($"model hash: {fileParameters.ModelHash}");
+        fileParameters.OtherParameters = string.Join(", ", propList);
+
+        var workflow = workflowBuilder.ToString();
+        fileParameters.WorkflowId = workflow.GetHashCode().ToString("X");
+        fileParameters.Workflow = workflow;
+
+        return fileParameters;
+    }
+
     private static FileParameters ReadNovelAIParameters(string file, IEnumerable<Directory> directories)
     {
         var fileParameters = new FileParameters();
@@ -1321,8 +1480,7 @@ public class Metadata
 
         if (TryFindTagWithPrefix(directories, "PNG-tEXt", "Textual Data", "Source:", out var sourceTag, out var sourceValue))
         {
-            var hashRegex = new Regex("[0-9A-F]{8}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-            var match = hashRegex.Match(sourceValue);
+            var match = NovelAiHashRegex.Match(sourceValue);
             if (match.Success)
             {
                 workflowBuilder.AppendLine(sourceTag);
@@ -1514,7 +1672,7 @@ public class Metadata
         return fileParameters;
     }
 
-    private static FileParameters ReadFooocusMREParameters(string data)
+    internal static FileParameters ReadFooocusMREParameters(string data)
     {
         var fp = new FileParameters();
         var json = data.Substring("Comment: ".Length);
@@ -1582,7 +1740,7 @@ public class Metadata
     }
 
 
-    private static FileParameters ReadStableSwarmParameters(string data)
+    internal static FileParameters ReadStableSwarmParameters(string data)
     {
         if (data.StartsWith("parameters: "))
         {
@@ -1669,7 +1827,7 @@ public class Metadata
         return fp;
     }
 
-    private static FileParameters ReadRuinedFooocusParameters(string data)
+    internal static FileParameters ReadRuinedFooocusParameters(string data)
     {
         var parameters = data.Substring("parameters: ".Length);
         var json = JsonDocument.Parse(parameters);
@@ -1711,7 +1869,7 @@ public class Metadata
         return fp;
     }
 
-    private static FileParameters ReadA111Parameters(string data)
+    internal static FileParameters ReadA111Parameters(string data)
     {
         var fileParameters = new FileParameters();
 
@@ -1858,19 +2016,23 @@ public class Metadata
             {
                 foreach (var tag in directory.Tags)
                 {
-                    if (tag.Name == "Textual Data" && tag.Description is not null)
+                    if (tag.Name == "Textual Data")
                     {
-                        if (tag.Description.StartsWith("parameters:"))
+                        var desc = tag.Description;
+                        if (desc is not null)
                         {
-                            fileParameters = ReadA111Parameters(tag.Description);
-                        }
-                        else if (tag.Description.StartsWith("Score:"))
-                        {
-                            decimal.TryParse(tag.Description[6..], NumberStyles.Any, CultureInfo.InvariantCulture, out aestheticScore);
-                        }
-                        else if (tag.Description.StartsWith("aesthetic_score:"))
-                        {
-                            decimal.TryParse(tag.Description[16..], NumberStyles.Any, CultureInfo.InvariantCulture, out aestheticScore);
+                            if (desc.StartsWith("parameters:", StringComparison.Ordinal))
+                            {
+                                fileParameters = ReadA111Parameters(desc);
+                            }
+                            else if (desc.StartsWith("Score:", StringComparison.Ordinal))
+                            {
+                                decimal.TryParse(desc[6..], NumberStyles.Any, CultureInfo.InvariantCulture, out aestheticScore);
+                            }
+                            else if (desc.StartsWith("aesthetic_score:", StringComparison.Ordinal))
+                            {
+                                decimal.TryParse(desc[16..], NumberStyles.Any, CultureInfo.InvariantCulture, out aestheticScore);
+                            }
                         }
                     }
                 }
@@ -1879,9 +2041,13 @@ public class Metadata
             {
                 foreach (var tag in directory.Tags)
                 {
-                    if (tag.Name == "Textual Data" && tag.Description is not null && tag.Description.StartsWith("parameters:"))
+                    if (tag.Name == "Textual Data")
                     {
-                        fileParameters = ReadA111Parameters(tag.Description);
+                        var desc = tag.Description;
+                        if (desc is not null && desc.StartsWith("parameters:", StringComparison.Ordinal))
+                        {
+                            fileParameters = ReadA111Parameters(desc);
+                        }
                     }
                 }
 
@@ -1890,9 +2056,13 @@ public class Metadata
             {
                 foreach (var tag in directory.Tags)
                 {
-                    if (tag.Name == "User Comment" && !string.IsNullOrEmpty(tag.Description))
+                    if (tag.Name == "User Comment")
                     {
-                        fileParameters = ReadA111Parameters(tag.Description);
+                        var desc = tag.Description;
+                        if (!string.IsNullOrEmpty(desc))
+                        {
+                            fileParameters = ReadA111Parameters(desc);
+                        }
                     }
                 }
             }

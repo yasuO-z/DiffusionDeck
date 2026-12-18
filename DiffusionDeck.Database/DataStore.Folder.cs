@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using SQLite;
 using DiffusionDeck.Common;
 using DiffusionDeck.Database.Models;
@@ -131,12 +132,16 @@ namespace DiffusionDeck.Database
             return true;
         }
 
-        public bool EnsureFolderExists(SQLiteConnection db, string path, Dictionary<string, Folder>? folderCache, out int folderId)
+        public bool EnsureFolderExists(SQLiteConnection db, string path, Dictionary<string, Folder>? folderCache, out int folderId, DbWriteTiming? timing = null)
         {
+            long tStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+            if (timing != null) timing.EnsureFolderCalls++;
+
             if (folderCache?.TryGetValue(path, out var folder) ?? false)
             {
                 if (folder.Unavailable)
                 {
+                    if (timing != null) timing.EnsureFolderDbLookups++;
                     lock (_lock)
                     {
                         db.Execute("UPDATE Folder SET Unavailable = 0 WHERE Id = ?", folder.Id);
@@ -144,9 +149,11 @@ namespace DiffusionDeck.Database
                     folder.Unavailable = false;
                 }
                 folderId = folder.Id;
+                if (timing != null) timing.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
                 return true;
             }
 
+            if (timing != null) timing.EnsureFolderDbLookups++;
             var rootFolders = db.Query<Folder>($"SELECT {FolderColumns} FROM Folder WHERE IsRoot = 1");
 
             var sep = Path.DirectorySeparatorChar;
@@ -162,6 +169,7 @@ namespace DiffusionDeck.Database
             if (root == null)
             {
                 folderId = -1;
+                if (timing != null) timing.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
                 return false;
             }
 
@@ -171,6 +179,7 @@ namespace DiffusionDeck.Database
             if (normalizedPath.Equals(current, pathComparison))
             {
                 folderId = root.Id;
+                if (timing != null) timing.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
                 return true;
             }
 
@@ -216,6 +225,7 @@ namespace DiffusionDeck.Database
             } while (nextSeparator > 0);
 
             folderId = currentParentId;
+            if (timing != null) timing.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
 
             return true;
         }
