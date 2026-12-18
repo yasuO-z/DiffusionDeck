@@ -1,0 +1,309 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using DiffusionDeck.Common;
+using DiffusionDeck.ComfyUI;
+using DiffusionDeck.Database;
+using DiffusionDeck.Web.Components;
+using DiffusionDeck.Web.Services;
+using Microsoft.AspNetCore.StaticFiles;
+using MudBlazor.Services;
+
+// Parse custom CLI flags (strip them before passing remaining args like --urls to ASP.NET Core)
+bool consoleLog = false;
+bool debugLog = false;
+bool openBrowser = false;
+var hostArgs = new List<string>(args.Length);
+foreach (var arg in args)
+{
+    switch (arg.ToLowerInvariant())
+    {
+        case "--console-log":
+        case "-v":
+        case "--verbose":
+            consoleLog = true;
+            break;
+        case "--no-console-log":
+        case "-q":
+        case "--quiet":
+            consoleLog = false;
+            break;
+        case "--debug":
+            debugLog = true;
+            break;
+        case "--open-browser":
+        case "--browser":
+            openBrowser = true;
+            break;
+        case "--no-open-browser":
+        case "--no-browser":
+            openBrowser = false;
+            break;
+        default:
+            hostArgs.Add(arg);
+            break;
+    }
+}
+
+var dataRoot = AppInfo.DataDir;
+var logDir = Path.Combine(dataRoot, "log");
+using var sessionLogWriter = new SessionLogWriter(logDir, consoleLog, debugLog);
+
+// Route DiffusionDeck.Common.Logger (used by Database/Scanner/Migrations) into the same session log file
+Logger.Configure(sessionLogWriter.LogFilePath, sessionLogWriter.WriteLine);
+
+var contentRoot = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot"))
+    ? AppContext.BaseDirectory
+    : Directory.Exists(Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"))
+        ? Directory.GetCurrentDirectory()
+        : Directory.Exists(Path.Combine(Directory.GetCurrentDirectory(), "DiffusionDeck.Web", "wwwroot"))
+            ? Path.Combine(Directory.GetCurrentDirectory(), "DiffusionDeck.Web")
+            : AppContext.BaseDirectory;
+
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = hostArgs.ToArray(),
+    ContentRootPath = contentRoot
+});
+
+builder.Logging.ClearProviders();
+builder.Logging.SetMinimumLevel(debugLog ? LogLevel.Debug : LogLevel.Information);
+builder.Logging.AddProvider(new SessionLoggerProvider(sessionLogWriter));
+
+builder.WebHost.UseStaticWebAssets();
+
+builder.Services.Configure<HostOptions>(options =>
+{
+    options.ShutdownTimeout = TimeSpan.FromSeconds(5);
+});
+
+builder.Services.AddRazorComponents()
+    .AddInteractiveServerComponents();
+
+builder.Services.AddMudServices();
+
+builder.Services.AddSingleton(sessionLogWriter);
+
+var startupLogger = new SessionLoggerProvider(sessionLogWriter).CreateLogger("Startup");
+startupLogger.LogInformation("============================================================");
+startupLogger.LogInformation("DiffusionDeck {Version} starting", AppInfo.DisplayVersion);
+startupLogger.LogInformation("Runtime: {Framework} | OS: {OS} | ConsoleLog={ConsoleLog} | Debug={Debug} | OpenBrowser={OpenBrowser}",
+    RuntimeInformation.FrameworkDescription, RuntimeInformation.OSDescription, consoleLog, debugLog, openBrowser);
+startupLogger.LogInformation("ContentRoot: {ContentRoot}", contentRoot);
+startupLogger.LogInformation("DataRoot: {DataRoot} (Portable={Portable})", dataRoot, AppInfo.IsPortable);
+startupLogger.LogInformation("Database: {DbPath}", AppInfo.DatabasePath);
+startupLogger.LogInformation("LogFile: {LogFile}", sessionLogWriter.LogFilePath);
+
+// Core backend singletons
+var nodePropertyCache = new NodePropertyCache();
+var comfyNodesPath = Path.Combine(AppContext.BaseDirectory, "comfy-nodes.json");
+if (File.Exists(comfyNodesPath))
+{
+    nodePropertyCache.Load(comfyNodesPath);
+    var nodeCount = nodePropertyCache.GetPropertiesLookup()?.Count ?? 0;
+    startupLogger.LogInformation("Loaded comfy-nodes.json ({Count} node definitions) from {Path}", nodeCount, comfyNodesPath);
+}
+else
+{
+    startupLogger.LogWarning("comfy-nodes.json not found at {Path}", comfyNodesPath);
+}
+
+var dataStore = new DataStore(AppInfo.DatabasePath);
+await dataStore.Create(() => new object(), _ => { });
+var rootFolderCount = dataStore.GetRootFolders().Count();
+var totalMediaCount = dataStore.GetTotal();
+startupLogger.LogInformation("Database ready (rootFolders={RootFolders}, totalMedia={TotalMedia})", rootFolderCount, totalMediaCount);
+
+builder.Services.AddSingleton(nodePropertyCache);
+builder.Services.AddSingleton(dataStore);
+builder.Services.AddSingleton<SettingsService>();
+builder.Services.AddSingleton<LocalizationService>();
+builder.Services.AddSingleton<ThumbnailService>();
+builder.Services.AddSingleton<ScanService>();
+builder.Services.AddSingleton<MaintenanceService>();
+builder.Services.AddSingleton<FileTransferService>();
+builder.Services.AddSingleton<UnavailableFilesService>();
+builder.Services.AddSingleton<FolderWatcherService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<FolderWatcherService>());
+builder.Services.AddSingleton<ModelService>();
+builder.Services.AddSingleton<ILocalOsService, LocalOsService>();
+builder.Services.AddSingleton<AppShutdownService>();
+builder.Services.AddScoped<IPlatformBridge, PlatformBridge>();
+
+var app = builder.Build();
+
+// Ensure SettingsService, LocalizationService, and ModelService initialize on startup
+var settingsService = app.Services.GetRequiredService<SettingsService>();
+_ = app.Services.GetRequiredService<LocalizationService>();
+_ = app.Services.GetRequiredService<ModelService>();
+
+if (!app.Environment.IsDevelopment())
+{
+    app.UseExceptionHandler("/Error", createScopeForErrors: true);
+}
+
+app.UseStaticFiles();
+app.MapStaticAssets();
+app.UseAntiforgery();
+
+var contentTypeProvider = new FileExtensionContentTypeProvider();
+contentTypeProvider.Mappings[".webp"] = "image/webp";
+contentTypeProvider.Mappings[".webm"] = "video/webm";
+contentTypeProvider.Mappings[".mp4"] = "video/mp4";
+contentTypeProvider.Mappings[".mkv"] = "video/x-matroska";
+
+// Health check
+app.MapGet("/health", () => Results.Ok(new { status = "ok", version = AppInfo.VersionString, db = AppInfo.DatabasePath, log = sessionLogWriter.LogFilePath }));
+
+// Thumbnail streaming endpoint (ImageSharp / ffmpeg + disk cache)
+app.MapGet("/api/images/{id:int}/thumb", async (
+    int id,
+    int? size,
+    DataStore ds,
+    ThumbnailService thumbs,
+    ILoggerFactory loggerFactory,
+    HttpContext httpContext,
+    CancellationToken ct) =>
+{
+    var image = ds.GetImage(id);
+    if (image == null || string.IsNullOrEmpty(image.Path))
+    {
+        return Results.NotFound();
+    }
+
+    var thumbPath = await thumbs.GetOrCreateThumbnailPathAsync(image.Path, image.Type, size ?? 256, ct);
+    if (thumbPath == null)
+    {
+        loggerFactory.CreateLogger("MediaApi").LogWarning("Thumbnail unavailable for id={Id} path={Path}", id, image.Path);
+        return Results.NotFound();
+    }
+
+    httpContext.Response.Headers.CacheControl = "public, max-age=86400";
+    return Results.File(thumbPath, "image/webp");
+});
+
+// Full image / video streaming endpoint (with HTTP Range support for video seek)
+app.MapGet("/api/images/{id:int}/full", (int id, DataStore ds, ILoggerFactory loggerFactory, HttpContext httpContext) =>
+{
+    var image = ds.GetImage(id);
+    if (image == null || string.IsNullOrEmpty(image.Path) || !File.Exists(image.Path))
+    {
+        loggerFactory.CreateLogger("MediaApi").LogWarning("Full media not found for id={Id} path={Path}", id, image?.Path ?? "(null)");
+        return Results.NotFound();
+    }
+
+    if (!contentTypeProvider.TryGetContentType(image.Path, out var contentType))
+    {
+        contentType = "application/octet-stream";
+    }
+
+    httpContext.Response.Headers.CacheControl = "public, max-age=3600";
+    return Results.File(image.Path, contentType, enableRangeProcessing: true);
+});
+
+// Local model preview image endpoint (serves .preview.png / .png / .jpg / .webp alongside checkpoints)
+app.MapGet("/api/models/preview/{key}", (string key, ModelService models, HttpContext httpContext) =>
+{
+    var previewPath = models.GetLocalPreviewPathByKey(key);
+    if (previewPath == null || !File.Exists(previewPath))
+    {
+        return Results.NotFound();
+    }
+
+    if (!contentTypeProvider.TryGetContentType(previewPath, out var contentType))
+    {
+        contentType = "image/png";
+    }
+
+    httpContext.Response.Headers.CacheControl = "public, max-age=86400";
+    return Results.File(previewPath, contentType);
+});
+
+app.MapRazorComponents<App>()
+    .AddInteractiveServerRenderMode();
+
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    var urls = string.Join(", ", app.Urls);
+    startupLogger.LogInformation("Application listening on: {Urls}", urls);
+    if (!consoleLog)
+    {
+        Console.WriteLine($"DiffusionDeck {AppInfo.DisplayVersion} listening on: {urls}");
+        Console.WriteLine($"Log file: {sessionLogWriter.LogFilePath} (pass --console-log to mirror logs to terminal)");
+    }
+
+    if (openBrowser)
+    {
+        var browserUrl = ResolveBrowserUrl(app.Urls);
+        if (browserUrl != null)
+        {
+            startupLogger.LogInformation("Opening browser at {Url}", browserUrl);
+            TryOpenBrowser(browserUrl, startupLogger);
+        }
+    }
+});
+
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    startupLogger.LogInformation("Application shutting down...");
+    if (!consoleLog)
+    {
+        Console.WriteLine("DiffusionDeck shutting down...");
+    }
+});
+
+app.Lifetime.ApplicationStopped.Register(() =>
+{
+    dataStore.Close();
+});
+
+app.Run();
+
+static string? ResolveBrowserUrl(ICollection<string> urls)
+{
+    foreach (var raw in urls)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) continue;
+
+        var candidate = raw.Trim()
+            .Replace("://0.0.0.0:", "://127.0.0.1:", StringComparison.OrdinalIgnoreCase)
+            .Replace("://[::]:", "://127.0.0.1:", StringComparison.OrdinalIgnoreCase)
+            .Replace("://*:", "://127.0.0.1:", StringComparison.OrdinalIgnoreCase)
+            .Replace("://+:", "://127.0.0.1:", StringComparison.OrdinalIgnoreCase);
+
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            return uri.ToString();
+        }
+    }
+
+    return null;
+}
+
+static void TryOpenBrowser(string url, ILogger logger)
+{
+    try
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            Process.Start(new ProcessStartInfo("open", url) { UseShellExecute = false });
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            Process.Start(new ProcessStartInfo("xdg-open", url)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+        }
+    }
+    catch (Exception ex)
+    {
+        logger.LogWarning(ex, "Failed to open browser automatically for {Url}", url);
+    }
+}

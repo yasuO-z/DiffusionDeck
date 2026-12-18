@@ -1,0 +1,47 @@
+@inherits LayoutComponentBase
+@inject SettingsService SettingsService
+@implements IDisposable
+
+<MudThemeProvider @bind-IsDarkMode="_isDarkMode" Theme="_theme" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    @Body
+</MudLayout>
+
+@code {
+    private bool _isDarkMode;
+
+    private readonly MudTheme _theme = new()
+    {
+        PaletteDark = new PaletteDark
+        {
+            Primary = "#7c4dff",
+            Secondary = "#00b0ff",
+            Background = "#121216",
+            Surface = "#1a1a20",
+            AppbarBackground = "#16161c",
+            DrawerBackground = "#18181e",
+            LinesDefault = "rgba(255,255,255,0.1)"
+        }
+    };
+
+    protected override void OnInitialized()
+    {
+        _isDarkMode = SettingsService.Current.DarkMode;
+        SettingsService.OnChanged += HandleSettingsChanged;
+    }
+
+    private void HandleSettingsChanged()
+    {
+        _isDarkMode = SettingsService.Current.DarkMode;
+        InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        SettingsService.OnChanged -= HandleSettingsChanged;
+    }
+}

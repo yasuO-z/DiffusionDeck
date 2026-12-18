@@ -1,0 +1,244 @@
+@inject DataStore DataStore
+@inject ScanService ScanService
+@inject FolderWatcherService FolderWatcher
+@inject SettingsService SettingsService
+@inject LocalizationService L
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+@inject ILogger<FoldersDialog> DialogLogger
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@L["Folders.Title"]</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3">
+            <MudStack Spacing="1">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                    <MudTextField @bind-Value="_newFolderPath"
+                                  Label="@L["Folders.FolderPath"]"
+                                  Variant="Variant.Outlined"
+                                  Margin="Margin.Dense"
+                                  Style="flex: 1 1 auto; min-width: 0;" />
+                    <MudButton Variant="Variant.Outlined"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.FolderOpen"
+                               Style="flex-shrink: 0; white-space: nowrap; height: 40px;"
+                               OnClick="BrowseFolderAsync">
+                        @L["Common.Browse"]
+                    </MudButton>
+                    <MudButton Variant="Variant.Filled"
+                               Color="Color.Primary"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.Add"
+                               Style="flex-shrink: 0; white-space: nowrap; height: 40px;"
+                               OnClick="AddFolder">
+                        @L["Folders.Add"]
+                    </MudButton>
+                </MudStack>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="4" Wrap="Wrap.Wrap">
+                    <MudCheckBox @bind-Value="_newRecursive" Label="@L["Folders.Recursive"]" Dense="true" Size="Size.Small" />
+                    <MudCheckBox @bind-Value="_newWatched" Label="@L["Folders.Watch"]" Dense="true" Size="Size.Small" />
+                </MudStack>
+            </MudStack>
+
+            @if (!SettingsService.Current.EnableFolderWatch)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true">
+                    @L["Folders.WatchDisabledGlobal"]
+                </MudAlert>
+            }
+            @if (!string.IsNullOrEmpty(FolderWatcher.LastWarning))
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">
+                    @FolderWatcher.LastWarning
+                </MudAlert>
+            }
+
+            @if (_rootFolders.Count == 0)
+            {
+                <MudAlert Severity="Severity.Info">
+                    @L["Folders.NoFolders"]
+                </MudAlert>
+            }
+            else
+            {
+                <MudTable Items="_rootFolders" Dense="true" Hover="true" Elevation="0" Outlined="true">
+                    <HeaderContent>
+                        <MudTh>@L["Folders.ColPath"]</MudTh>
+                        <MudTh Style="width: 1%; white-space: nowrap; text-align: center;">@L["Folders.ColRecursive"]</MudTh>
+                        <MudTh Style="width: 1%; white-space: nowrap; text-align: center;">@L["Folders.ColWatch"]</MudTh>
+                        <MudTh Style="width: 1%; white-space: nowrap; text-align: center;">@L["Folders.ColActions"]</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd Style="word-break: break-all;">
+                            <MudText Typo="Typo.body2">@context.Path</MudText>
+                            @if (!Directory.Exists(context.Path))
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Warning">@L["Folders.MissingOnDisk"]</MudText>
+                            }
+                        </MudTd>
+                        <MudTd Style="white-space: nowrap; text-align: center;">
+                            <MudSwitch T="bool"
+                                       Value="@context.Recursive"
+                                       ValueChanged="@(val => ToggleRecursive(context, val))"
+                                       Color="Color.Primary"
+                                       Class="ma-0 justify-center" />
+                        </MudTd>
+                        <MudTd Style="white-space: nowrap; text-align: center;">
+                            <MudSwitch T="bool"
+                                       Value="@context.Watched"
+                                       ValueChanged="@(val => ToggleWatched(context, val))"
+                                       Color="Color.Success"
+                                       Class="ma-0 justify-center" />
+                        </MudTd>
+                        <MudTd Style="white-space: nowrap; text-align: center;">
+                            <MudStack Row="true" Spacing="1" Justify="Justify.Center">
+                                <MudIconButton Icon="@Icons.Material.Filled.Refresh"
+                                               Size="Size.Small"
+                                               title="Scan this folder"
+                                               Disabled="@ScanService.Status.IsScanning"
+                                               OnClick="@(() => ScanFolder(context))" />
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                               Size="Size.Small"
+                                               Color="Color.Error"
+                                               title="Remove folder from database"
+                                               OnClick="@(() => RemoveFolder(context))" />
+                            </MudStack>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton StartIcon="@Icons.Material.Filled.Sync"
+                   Color="Color.Warning"
+                   Variant="Variant.Outlined"
+                   Style="white-space: nowrap;"
+                   Disabled="@(ScanService.Status.IsScanning || _rootFolders.Count == 0)"
+                   OnClick="RebuildAllMetadata">
+            @L["Folders.RebuildAll"]
+        </MudButton>
+        <MudSpacer />
+        <MudButton OnClick="Close" Color="Color.Primary" Variant="Variant.Filled" Style="white-space: nowrap;">@L["Common.Close"]</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    private List<Folder> _rootFolders = new();
+    private string _newFolderPath = string.Empty;
+    private bool _newRecursive = true;
+    private bool _newWatched = true;
+    private bool _modified;
+
+    protected override void OnInitialized()
+    {
+        _newWatched = SettingsService.Current.EnableFolderWatch;
+        LoadFolders();
+    }
+
+    private void LoadFolders()
+    {
+        _rootFolders = DataStore.GetRootFolders().OrderBy(f => f.Path).ToList();
+    }
+
+    private async Task BrowseFolderAsync()
+    {
+        var parameters = new DialogParameters<DirectoryPickerDialog>
+        {
+            { x => x.InitialPath, string.IsNullOrWhiteSpace(_newFolderPath) ? null : _newFolderPath.Trim() }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true };
+        var dialog = await DialogService.ShowAsync<DirectoryPickerDialog>("Select Folder", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: string selected } && !string.IsNullOrWhiteSpace(selected))
+        {
+            _newFolderPath = selected;
+        }
+    }
+
+    private void AddFolder()
+    {
+        var trimmed = _newFolderPath.Trim().TrimEnd(Path.DirectorySeparatorChar);
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            Snackbar.Add("Enter a folder path.", Severity.Warning);
+            return;
+        }
+
+        if (!Directory.Exists(trimmed))
+        {
+            Snackbar.Add($"Directory does not exist: {trimmed}", Severity.Error);
+            return;
+        }
+
+        if (_rootFolders.Any(f => f.Path == trimmed))
+        {
+            Snackbar.Add("Folder already added.", Severity.Info);
+            return;
+        }
+
+        DataStore.AddRootFolder(trimmed, watched: _newWatched, recursive: _newRecursive);
+        FolderWatcher.ReloadWatchers();
+        DialogLogger.LogInformation("Added root folder: {Path} (recursive={Recursive}, watched={Watched})", trimmed, _newRecursive, _newWatched);
+        _newFolderPath = string.Empty;
+        _modified = true;
+        LoadFolders();
+        Snackbar.Add($"Added folder: {trimmed}", Severity.Success);
+    }
+
+    private void ToggleRecursive(Folder folder, bool value)
+    {
+        DataStore.SetFolderRecursive(folder.Id, value);
+        folder.Recursive = value;
+        FolderWatcher.ReloadWatchers();
+        _modified = true;
+        DialogLogger.LogInformation("Changed folder recursive: {Path} -> {Recursive}", folder.Path, value);
+    }
+
+    private void ToggleWatched(Folder folder, bool value)
+    {
+        DataStore.SetFolderWatched(folder.Id, value);
+        folder.Watched = value;
+        FolderWatcher.ReloadWatchers();
+        _modified = true;
+        DialogLogger.LogInformation("Changed folder watched: {Path} -> {Watched}", folder.Path, value);
+    }
+
+    private void ScanFolder(Folder folder)
+    {
+        if (ScanService.TryStartScanFolder(folder.Id))
+        {
+            Snackbar.Add($"Started scanning: {folder.Path}", Severity.Info);
+            MudDialog.Close(DialogResult.Ok(true));
+        }
+    }
+
+    private void RebuildAllMetadata()
+    {
+        if (ScanService.TryStartScanAll(rebuild: true))
+        {
+            Snackbar.Add("Started rebuilding metadata for all folders...", Severity.Info);
+            MudDialog.Close(DialogResult.Ok(true));
+        }
+    }
+
+    private void RemoveFolder(Folder folder)
+    {
+        DataStore.RemoveFolder(folder.Id);
+        FolderWatcher.ReloadWatchers();
+        DialogLogger.LogInformation("Removed folder from DB: {Path} (id={Id})", folder.Path, folder.Id);
+        _modified = true;
+        LoadFolders();
+        Snackbar.Add($"Removed folder from DB: {folder.Path}", Severity.Info);
+    }
+
+    private void Close()
+    {
+        MudDialog.Close(DialogResult.Ok(_modified));
+    }
+}

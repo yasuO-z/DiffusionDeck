@@ -1,0 +1,157 @@
+@inject ILocalOsService LocalOs
+@inject LocalizationService L
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@L["DirPicker.Title"]</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="2" Style="min-width: 520px; max-width: 680px;">
+            <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap">
+                @foreach (var loc in _quickLocations)
+                {
+                    <MudChip T="string"
+                             Size="Size.Small"
+                             Variant="@(_currentPath == loc.Path ? Variant.Filled : Variant.Outlined)"
+                             Color="@(_currentPath == loc.Path ? Color.Primary : Color.Default)"
+                             OnClick="@(() => NavigateTo(loc.Path))">
+                        @loc.Label
+                    </MudChip>
+                }
+            </MudStack>
+
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                <MudIconButton Icon="@Icons.Material.Filled.ArrowUpward"
+                               Size="Size.Small"
+                               Style="flex-shrink: 0;"
+                               title="@L["DirPicker.UpOneLevel"]"
+                               Disabled="@(LocalOs.GetParentDirectory(_currentPath) == null)"
+                               OnClick="NavigateUp" />
+                <MudTextField @bind-Value="_pathInput"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              Style="flex: 1 1 auto; min-width: 0;"
+                              OnKeyDown="HandlePathKeyDown" />
+                <MudButton Size="Size.Small"
+                           Variant="Variant.Outlined"
+                           Style="flex-shrink: 0; white-space: nowrap; height: 40px;"
+                           OnClick="GoToInputPath">Go</MudButton>
+            </MudStack>
+
+            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                    @_entries.Count subfolder(s)
+                </MudText>
+                <MudCheckBox T="bool"
+                             Value="_showHidden"
+                             ValueChanged="OnShowHiddenChanged"
+                             Label="@L["DirPicker.ShowHidden"]"
+                             Dense="true" />
+            </MudStack>
+
+            <MudPaper Outlined="true" Style="height: 300px; overflow-y: auto; padding: 4px;">
+                @if (_entries.Count == 0)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="pa-4 d-block">
+                        No subdirectories in this folder.
+                    </MudText>
+                }
+                else
+                {
+                    @foreach (var entry in _entries)
+                    {
+                        <div class="dt-folder-item" @onclick="@(() => NavigateTo(entry.FullPath))">
+                            <MudIcon Icon="@Icons.Material.Filled.Folder" Size="Size.Small" Color="Color.Warning" />
+                            <span class="dt-folder-name">@entry.Name</span>
+                        </div>
+                    }
+                }
+            </MudPaper>
+
+            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="word-break:break-all;">
+                Selected: <strong>@_currentPath</strong>
+            </MudText>
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Style="white-space: nowrap;">@L["Common.Cancel"]</MudButton>
+        <MudButton Color="Color.Primary"
+                   Variant="Variant.Filled"
+                   Style="white-space: nowrap;"
+                   Disabled="@(!Directory.Exists(_currentPath))"
+                   OnClick="Confirm">
+            @L["DirPicker.SelectThis"]
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public string? InitialPath { get; set; }
+
+    private IReadOnlyList<QuickLocation> _quickLocations = Array.Empty<QuickLocation>();
+    private IReadOnlyList<DirectoryEntry> _entries = Array.Empty<DirectoryEntry>();
+    private string _currentPath = string.Empty;
+    private string _pathInput = string.Empty;
+    private bool _showHidden;
+
+    protected override void OnInitialized()
+    {
+        _quickLocations = LocalOs.GetQuickLocations();
+        var start = !string.IsNullOrWhiteSpace(InitialPath) && Directory.Exists(InitialPath)
+            ? InitialPath
+            : LocalOs.GetDefaultBrowseDirectory();
+        NavigateTo(start);
+    }
+
+    private void NavigateTo(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            Snackbar.Add($"Directory not found: {path}", Severity.Warning);
+            return;
+        }
+
+        _currentPath = Path.GetFullPath(path);
+        _pathInput = _currentPath;
+        _entries = LocalOs.GetSubdirectories(_currentPath, _showHidden);
+    }
+
+    private void NavigateUp()
+    {
+        var parent = LocalOs.GetParentDirectory(_currentPath);
+        if (parent != null)
+        {
+            NavigateTo(parent);
+        }
+    }
+
+    private void GoToInputPath()
+    {
+        if (!string.IsNullOrWhiteSpace(_pathInput))
+        {
+            NavigateTo(_pathInput.Trim());
+        }
+    }
+
+    private void HandlePathKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            GoToInputPath();
+        }
+    }
+
+    private void OnShowHiddenChanged(bool value)
+    {
+        _showHidden = value;
+        _entries = LocalOs.GetSubdirectories(_currentPath, _showHidden);
+    }
+
+    private void Confirm() => MudDialog.Close(DialogResult.Ok(_currentPath));
+    private void Cancel() => MudDialog.Cancel();
+}

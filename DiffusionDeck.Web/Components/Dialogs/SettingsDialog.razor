@@ -1,0 +1,244 @@
+@inject SettingsService SettingsService
+@inject FolderWatcherService FolderWatcher
+@inject LocalizationService L
+@inject MaintenanceService MaintenanceService
+@inject SessionLogWriter LogWriter
+@inject ScanService ScanService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+            <MudText Typo="Typo.h6">@L["Settings.Title"]</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
+                DiffusionDeck @AppInfo.DisplayVersion
+            </MudChip>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3" Style="min-width: 440px;">
+            <MudSelect T="string"
+                       Label="@L["Settings.Language"]"
+                       @bind-Value="_language"
+                       Variant="Variant.Outlined"
+                       Margin="Margin.Dense"
+                       Dense="true">
+                @foreach (var lang in L.AvailableLanguages)
+                {
+                    <MudSelectItem Value="@lang.Code">@lang.Name</MudSelectItem>
+                }
+            </MudSelect>
+
+            <MudTextField @bind-Value="_fileExtensions"
+                          Label="@L["Settings.FileExtensions"]"
+                          HelperText="@L["Settings.FileExtensionsHelp"]"
+                          Variant="Variant.Outlined"
+                          Margin="Margin.Dense" />
+
+            <MudNumericField @bind-Value="_pageSize"
+                             Label="@L["Settings.PageSize"]"
+                             Min="20"
+                             Max="500"
+                             Step="20"
+                             Variant="Variant.Outlined"
+                             Margin="Margin.Dense" />
+
+            <MudDivider />
+
+            <MudSwitch @bind-Value="_darkMode" Label="@L["Settings.DarkMode"]" Color="Color.Primary" />
+            <MudSwitch @bind-Value="_blurNsfw" Label="@L["Settings.BlurNsfw"]" Color="Color.Primary" />
+            <MudSwitch @bind-Value="_hideNsfw" Label="@L["Settings.HideNsfw"]" Color="Color.Primary" />
+            <MudSwitch @bind-Value="_hideDeleted" Label="@L["Settings.HideDeleted"]" Color="Color.Primary" />
+            <MudSwitch @bind-Value="_showFilenames" Label="@L["Settings.ShowFilenames"]" Color="Color.Primary" />
+            <MudSwitch @bind-Value="_loopVideo" Label="@L["Settings.LoopVideo"]" Color="Color.Primary" />
+            <MudSwitch @bind-Value="_storeWorkflow" Label="@L["Settings.StoreWorkflow"]" Color="Color.Primary" />
+            <MudSwitch @bind-Value="_enableFolderWatch" Label="@L["Settings.EnableFolderWatch"]" Color="Color.Success" />
+            <MudSwitch @bind-Value="_autoRefreshOnWatch" Label="@L["Settings.AutoRefreshOnWatch"]" Color="Color.Success" Disabled="@(!_enableFolderWatch)" />
+
+            <MudDivider />
+
+            <MudSwitch @bind-Value="_autoTagNsfw" Label="@L["Settings.AutoTagNsfw"]" Color="Color.Warning" />
+            <MudTextField @bind-Value="_nsfwTagsText"
+                          Label="@L["Settings.NsfwKeywords"]"
+                          Lines="4"
+                          Variant="Variant.Outlined"
+                          Disabled="@(!_autoTagNsfw)" />
+
+            <MudDivider />
+
+            <MudTextField @bind-Value="_civitaiApiKey"
+                          Label="@L["Settings.CivitaiApiKey"]"
+                          HelperText="@L["Settings.CivitaiApiKeyHelp"]"
+                          InputType="InputType.Password"
+                          Variant="Variant.Outlined"
+                          Margin="Margin.Dense" />
+
+            <MudDivider />
+
+            <MudText Typo="Typo.subtitle2" Color="Color.Error">@L["Settings.MaintenanceTitle"]</MudText>
+            <MudText Typo="Typo.caption" Color="Color.Secondary" Style="word-break:break-all;">
+                Version: @AppInfo.DisplayVersion<br />
+                Data Dir: @AppInfo.DataDir<br />
+                Database: @AppInfo.DatabasePath<br />
+                Log File: @LogWriter.LogFilePath
+            </MudText>
+
+            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                <MudButton Variant="Variant.Outlined"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.CleaningServices"
+                           Disabled="_isResetting"
+                           OnClick="ClearThumbnailCache">
+                    @L["Settings.ClearThumbCache"]
+                </MudButton>
+            </MudStack>
+
+            <MudPaper Outlined="true" Class="pa-3" Style="border-color: rgba(244,67,54,0.45);">
+                <MudStack Spacing="2">
+                    <MudText Typo="Typo.body2" Color="Color.Error">
+                        @L["Settings.ForceResetTitle"]
+                    </MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @L["Settings.ForceResetDesc"]
+                    </MudText>
+                    <MudCheckBox @bind-Value="_preserveRootFolders"
+                                 Label="@L["Settings.KeepRootFolders"]"
+                                 Dense="true" />
+                    <MudButton Variant="Variant.Filled"
+                               Color="Color.Error"
+                               Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.RestartAlt"
+                               Disabled="_isResetting"
+                               OnClick="ForceResetAllAsync">
+                        @(_isResetting ? L["Settings.Resetting"] : L["Settings.ForceResetBtn"])
+                    </MudButton>
+                </MudStack>
+            </MudPaper>
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">@L["Common.Cancel"]</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save">@L["Common.Save"]</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    private string _language = "auto";
+    private string _fileExtensions = string.Empty;
+    private int _pageSize;
+    private bool _darkMode;
+    private bool _blurNsfw;
+    private bool _hideNsfw;
+    private bool _hideDeleted;
+    private bool _showFilenames;
+    private bool _loopVideo;
+    private bool _storeWorkflow;
+    private bool _enableFolderWatch;
+    private bool _autoRefreshOnWatch;
+    private bool _autoTagNsfw;
+    private string _nsfwTagsText = string.Empty;
+    private string _civitaiApiKey = string.Empty;
+    private bool _preserveRootFolders = true;
+    private bool _isResetting;
+
+    protected override void OnInitialized()
+    {
+        var s = SettingsService.Current;
+        _language = string.IsNullOrWhiteSpace(s.Language) ? "auto" : s.Language;
+        _fileExtensions = s.FileExtensions;
+        _pageSize = s.PageSize;
+        _darkMode = s.DarkMode;
+        _blurNsfw = s.BlurNsfw;
+        _hideNsfw = s.HideNsfw;
+        _hideDeleted = s.HideDeleted;
+        _showFilenames = s.ShowFilenames;
+        _loopVideo = s.LoopVideo;
+        _storeWorkflow = s.StoreWorkflow;
+        _enableFolderWatch = s.EnableFolderWatch;
+        _autoRefreshOnWatch = s.AutoRefreshOnWatch;
+        _autoTagNsfw = s.AutoTagNsfw;
+        _nsfwTagsText = string.Join(Environment.NewLine, s.NsfwTags);
+        _civitaiApiKey = s.CivitaiApiKey ?? string.Empty;
+    }
+
+    private void Save()
+    {
+        SettingsService.Update(s =>
+        {
+            s.FileExtensions = string.IsNullOrWhiteSpace(_fileExtensions) ? ".png, .jpg, .jpeg, .webp, .mp4, .webm" : _fileExtensions.Trim();
+            s.PageSize = Math.Clamp(_pageSize, 20, 500);
+            s.DarkMode = _darkMode;
+            s.BlurNsfw = _blurNsfw;
+            s.HideNsfw = _hideNsfw;
+            s.HideDeleted = _hideDeleted;
+            s.ShowFilenames = _showFilenames;
+            s.LoopVideo = _loopVideo;
+            s.StoreWorkflow = _storeWorkflow;
+            s.EnableFolderWatch = _enableFolderWatch;
+            s.AutoRefreshOnWatch = _autoRefreshOnWatch;
+            s.AutoTagNsfw = _autoTagNsfw;
+            s.NsfwTags = _nsfwTagsText
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            s.Language = string.IsNullOrWhiteSpace(_language) ? "auto" : _language;
+            s.CivitaiApiKey = _civitaiApiKey?.Trim() ?? string.Empty;
+        });
+
+        FolderWatcher.ReloadWatchers();
+        Snackbar.Add("Settings saved.", Severity.Success);
+        MudDialog.Close(DialogResult.Ok(true));
+    }
+
+    private void ClearThumbnailCache()
+    {
+        var removed = MaintenanceService.ClearThumbnailCache();
+        Snackbar.Add($"Thumbnail cache cleared ({removed} files removed).", Severity.Info);
+    }
+
+    private async Task ForceResetAllAsync()
+    {
+        var msg = _preserveRootFolders
+            ? "SQLite DB・設定(web-config.json)・サムネイルキャッシュを削除して再生成します。\nお気に入り・星評価・削除マーク等のDB内データは消えます（元の画像/動画ファイルは消えません）。\n登録済みルートフォルダは引き継ぎ、再生成後に自動スキャンを開始します。実行しますか？"
+            : "SQLite DB・設定(web-config.json)・サムネイルキャッシュ・登録フォルダをすべて削除して完全初期化します。\n元の画像/動画ファイル自体は消えません。本当に実行しますか？";
+
+        var confirmed = await DialogService.ShowMessageBox(
+            "Force Reset Confirmation",
+            msg,
+            yesText: "Delete & Recreate",
+            cancelText: "Cancel");
+
+        if (confirmed != true) return;
+
+        _isResetting = true;
+        StateHasChanged();
+        try
+        {
+            await MaintenanceService.ResetAllDataAsync(_preserveRootFolders);
+            if (_preserveRootFolders)
+            {
+                ScanService.TryStartScanAll(rebuild: false);
+                Snackbar.Add("App data recreated. Rescanning root folders...", Severity.Success);
+            }
+            else
+            {
+                Snackbar.Add("App data completely reset and recreated.", Severity.Success);
+            }
+            MudDialog.Close(DialogResult.Ok(true));
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Reset failed: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _isResetting = false;
+        }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

@@ -1,0 +1,288 @@
+@inject ModelService ModelService
+@inject SettingsService SettingsService
+@inject LocalizationService L
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+            <MudIcon Icon="@Icons.Material.Filled.Description" Color="Color.Primary" />
+            <MudText Typo="Typo.h6">@L["Yaml.Title"]</MudText>
+        </MudStack>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="2" Style="min-width:560px;">
+            <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="false" @bind-ActivePanelIndex="_inputTab">
+                <MudTabPanel Text="@L["Yaml.TabFile"]">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mt-2">
+                        <MudTextField @bind-Value="_yamlFilePath"
+                                      Label="@L["Yaml.FilePath"]"
+                                      Placeholder="/path/to/ComfyUI/extra_model_paths.yaml"
+                                      Variant="Variant.Outlined"
+                                      Margin="Margin.Dense"
+                                      Style="flex:1;" />
+                        <MudButton Variant="Variant.Outlined"
+                                   Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.FolderOpen"
+                                   OnClick="BrowseComfyFolderAsync">
+                            @L["Yaml.BrowseDir"]
+                        </MudButton>
+                        <MudButton Variant="Variant.Filled"
+                                   Color="Color.Primary"
+                                   Size="Size.Small"
+                                   OnClick="ParseFromFile">
+                            @L["Yaml.Load"]
+                        </MudButton>
+                    </MudStack>
+                </MudTabPanel>
+                <MudTabPanel Text="@L["Yaml.TabPaste"]">
+                    <MudStack Spacing="1" Class="mt-2">
+                        <MudTextField @bind-Value="_pastedYaml"
+                                      Label="@L["Yaml.TabPaste"]"
+                                      Lines="6"
+                                      Variant="Variant.Outlined"
+                                      Margin="Margin.Dense" />
+                        <MudStack Row="true" Justify="Justify.FlexEnd">
+                            <MudButton Variant="Variant.Filled"
+                                       Color="Color.Primary"
+                                       Size="Size.Small"
+                                       OnClick="ParseFromText">
+                                @L["Yaml.Parse"]
+                            </MudButton>
+                        </MudStack>
+                    </MudStack>
+                </MudTabPanel>
+            </MudTabs>
+
+            @if (!string.IsNullOrEmpty(_errorMessage))
+            {
+                <MudAlert Severity="Severity.Error" Dense="true">@_errorMessage</MudAlert>
+            }
+
+            @if (_rows.Count > 0)
+            {
+                <MudDivider />
+                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap" Spacing="1">
+                    <MudText Typo="Typo.subtitle2">
+                        Parsed @_rows.Count path(s) — @_rows.Count(r => r.Selected) selected
+                    </MudText>
+                    <MudStack Row="true" Spacing="1">
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectCore">Core (Ckpt/Diff/LoRA)</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectAllExisting">All Existing</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectNone">None</MudButton>
+                    </MudStack>
+                </MudStack>
+
+                <div style="max-height:320px; overflow-y:auto; border:1px solid var(--mud-palette-lines-default); border-radius:6px; padding:6px 8px;">
+                    @foreach (var row in _rows)
+                    {
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="py-1" Spacing="1">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Style="min-width:0; flex:1;">
+                                <MudCheckBox T="bool" @bind-Value="row.Selected" Dense="true" />
+                                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Style="flex-shrink:0;">
+                                    @row.Entry.Category
+                                </MudChip>
+                                <MudText Typo="Typo.caption" Style="word-break:break-all;">@row.Entry.Path</MudText>
+                            </MudStack>
+                            <MudStack Row="true" Spacing="1" Style="flex-shrink:0;">
+                                @if (row.AlreadyAdded)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Text">Added</MudChip>
+                                }
+                                @if (row.Entry.ExistsOnDisk)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Text">@L["Common.Exists"]</MudChip>
+                                }
+                                else
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">@L["Common.Missing"]</MudChip>
+                                }
+                            </MudStack>
+                        </MudStack>
+                    }
+                </div>
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">@L["Common.Cancel"]</MudButton>
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   Disabled="@(!_rows.Any(r => r.Selected))"
+                   StartIcon="@Icons.Material.Filled.Download"
+                   OnClick="ImportSelected">
+            @L.Format("Yaml.ImportSelected", ("count", _rows.Count(r => r.Selected)))
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    private sealed class SelectableEntry
+    {
+        public required ExtraModelPathEntry Entry { get; init; }
+        public bool AlreadyAdded { get; init; }
+        public bool Selected { get; set; }
+    }
+
+    private int _inputTab;
+    private string _yamlFilePath = string.Empty;
+    private string _pastedYaml = string.Empty;
+    private string? _errorMessage;
+    private List<SelectableEntry> _rows = new();
+
+    protected override void OnInitialized()
+    {
+        _yamlFilePath = SettingsService.Current.ExtraModelPathsYaml ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(_yamlFilePath) && File.Exists(_yamlFilePath))
+        {
+            ParseFromFile();
+        }
+    }
+
+    private async Task BrowseComfyFolderAsync()
+    {
+        var initial = !string.IsNullOrWhiteSpace(_yamlFilePath)
+            ? Path.GetDirectoryName(_yamlFilePath)
+            : null;
+        var parameters = new DialogParameters<DirectoryPickerDialog>
+        {
+            { x => x.InitialPath, initial }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true };
+        var dialog = await DialogService.ShowAsync<DirectoryPickerDialog>("Select Folder Containing extra_model_paths.yaml", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: string dir } && !string.IsNullOrWhiteSpace(dir))
+        {
+            var yaml = Path.Combine(dir, "extra_model_paths.yaml");
+            var yml = Path.Combine(dir, "extra_model_paths.yml");
+            if (File.Exists(yaml))
+            {
+                _yamlFilePath = yaml;
+                ParseFromFile();
+            }
+            else if (File.Exists(yml))
+            {
+                _yamlFilePath = yml;
+                ParseFromFile();
+            }
+            else
+            {
+                _yamlFilePath = yaml;
+                _errorMessage = $"extra_model_paths.yaml was not found inside {dir}. Check the path or paste YAML manually.";
+                _rows.Clear();
+            }
+        }
+    }
+
+    private void ParseFromFile()
+    {
+        _errorMessage = null;
+        _rows.Clear();
+        if (string.IsNullOrWhiteSpace(_yamlFilePath))
+        {
+            _errorMessage = "Please enter the path to extra_model_paths.yaml.";
+            return;
+        }
+
+        try
+        {
+            var parsed = ComfyExtraModelPathsParser.ParseFile(_yamlFilePath);
+            PopulateRows(parsed);
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = ex.Message;
+        }
+    }
+
+    private void ParseFromText()
+    {
+        _errorMessage = null;
+        _rows.Clear();
+        if (string.IsNullOrWhiteSpace(_pastedYaml))
+        {
+            _errorMessage = "Please paste YAML content first.";
+            return;
+        }
+
+        try
+        {
+            var parsed = ComfyExtraModelPathsParser.ParseContent(_pastedYaml);
+            PopulateRows(parsed);
+        }
+        catch (Exception ex)
+        {
+            _errorMessage = ex.Message;
+        }
+    }
+
+    private void PopulateRows(List<ExtraModelPathEntry> entries)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var existing = (SettingsService.Current.ModelFolders ?? new List<string>())
+            .Select(f => f.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        _rows = entries.Select(e =>
+        {
+            var already = existing.Any(x => string.Equals(x, e.Path, comparison));
+            var isCore = ComfyExtraModelPathsParser.CoreModelCategories.Contains(e.Category);
+            return new SelectableEntry
+            {
+                Entry = e,
+                AlreadyAdded = already,
+                Selected = e.ExistsOnDisk && isCore
+            };
+        }).ToList();
+
+        if (_rows.Count == 0)
+        {
+            _errorMessage = "No model paths were found in the YAML (check if all lines are commented out with #).";
+        }
+    }
+
+    private void SelectCore()
+    {
+        foreach (var r in _rows)
+        {
+            r.Selected = r.Entry.ExistsOnDisk && ComfyExtraModelPathsParser.CoreModelCategories.Contains(r.Entry.Category);
+        }
+    }
+
+    private void SelectAllExisting()
+    {
+        foreach (var r in _rows)
+        {
+            r.Selected = r.Entry.ExistsOnDisk;
+        }
+    }
+
+    private void SelectNone()
+    {
+        foreach (var r in _rows)
+        {
+            r.Selected = false;
+        }
+    }
+
+    private void ImportSelected()
+    {
+        var selected = _rows
+            .Where(r => r.Selected)
+            .Select(r => (r.Entry.Path, (string?)r.Entry.Category))
+            .ToList();
+
+        if (selected.Count == 0) return;
+
+        var yamlSource = _inputTab == 0 && !string.IsNullOrWhiteSpace(_yamlFilePath) ? _yamlFilePath.Trim() : null;
+        var added = ModelService.ImportModelFolders(selected, yamlSource);
+        ModelService.TryStartScanFolders(computeSha256: false);
+        Snackbar.Add($"Imported {selected.Count} folder(s) ({added} new). Scanning models...", Severity.Success);
+        MudDialog.Close(DialogResult.Ok(true));
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

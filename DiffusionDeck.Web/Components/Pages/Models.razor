@@ -1,0 +1,916 @@
+@page "/models"
+@inject DataStore DataStore
+@inject ModelService ModelService
+@inject SettingsService SettingsService
+@inject LocalizationService L
+@inject ILocalOsService LocalOs
+@inject IPlatformBridge PlatformBridge
+@inject IDialogService DialogService
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject ILogger<Models> UiLogger
+@implements IDisposable
+
+<MudAppBar Elevation="1" Dense="true" Style="height:56px;">
+    <MudButton Variant="Variant.Text"
+               Color="Color.Inherit"
+               StartIcon="@Icons.Material.Filled.ArrowBack"
+               Href="/"
+               Class="mr-2">
+        @L["Common.Gallery"]
+    </MudButton>
+    <MudText Typo="Typo.h6" Style="white-space:nowrap;">@L["Models.Title"]</MudText>
+
+    <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="ml-4">
+        <MudButton Color="@(_activeTab == 0 ? Color.Primary : Color.Default)"
+                   Variant="@(_activeTab == 0 ? Variant.Filled : Variant.Outlined)"
+                   OnClick="@(() => SwitchTab(0))">
+            @L.Format("Models.TabLocal", ("count", _localModels.Count))
+        </MudButton>
+        <MudButton Color="@(_activeTab == 1 ? Color.Primary : Color.Default)"
+                   Variant="@(_activeTab == 1 ? Variant.Filled : Variant.Outlined)"
+                   OnClick="@(() => SwitchTab(1))">
+            @L.Format("Models.TabLibrary", ("count", _libraryModels.Count))
+        </MudButton>
+    </MudButtonGroup>
+
+    <MudSpacer />
+
+    <MudTooltip Text="@(_blurNsfw ? L["Nav.UnblurNsfw"] : L["Nav.BlurNsfw"])">
+        <MudIconButton Icon="@(_blurNsfw ? Icons.Material.Filled.BlurOn : Icons.Material.Filled.BlurOff)"
+                       Color="@(_blurNsfw ? Color.Warning : Color.Inherit)"
+                       OnClick="ToggleBlurNsfw" />
+    </MudTooltip>
+    <MudTooltip Text="@L["Common.Refresh"]">
+        <MudIconButton Icon="@Icons.Material.Filled.Refresh"
+                       Color="Color.Inherit"
+                       OnClick="ReloadAll" />
+    </MudTooltip>
+    <ShutdownButton />
+</MudAppBar>
+
+<MudMainContent Style="padding-top:56px;">
+    @if (ModelService.Status.IsBusy)
+    {
+        <div style="padding:4px 12px; background:rgba(124,77,255,0.16); border-bottom:1px solid var(--mud-palette-lines-default); display:flex; align-items:center; gap:12px;">
+            <MudProgressLinear Color="Color.Primary"
+                               Indeterminate="@(ModelService.Status.Total == 0)"
+                               Value="@TaskProgressPercent"
+                               Style="flex:1; height:6px;" />
+            <MudText Typo="Typo.caption" Style="white-space:nowrap;">@ModelService.Status.Message</MudText>
+            <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text" OnClick="@(() => ModelService.Cancel())">
+                Cancel
+            </MudButton>
+        </div>
+    }
+
+    <div style="height:calc(100vh - 56px); display:flex; flex-direction:column; overflow:hidden;">
+        @if (_activeTab == 0)
+        {
+            @* Local Model Folders & Actions Toolbar *@
+            <div class="dt-toolbar">
+                <MudButton Size="Size.Small"
+                           Variant="Variant.Outlined"
+                           StartIcon="@Icons.Material.Filled.CreateNewFolder"
+                           Disabled="ModelService.Status.IsBusy"
+                           OnClick="AddModelFolderAsync">
+                    @L["Models.AddFolder"]
+                </MudButton>
+                <MudButton Size="Size.Small"
+                           Variant="Variant.Outlined"
+                           Color="Color.Info"
+                           StartIcon="@Icons.Material.Filled.Description"
+                           Disabled="ModelService.Status.IsBusy"
+                           OnClick="OpenImportYamlDialogAsync">
+                    @L["Models.ImportYaml"]
+                </MudButton>
+                <MudButton Size="Size.Small"
+                           Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Search"
+                           Disabled="@(ModelService.Status.IsBusy || ModelFolders.Count == 0)"
+                           OnClick="@(() => ModelService.TryStartScanFolders(computeSha256: false))">
+                    @L["Models.ScanModels"]
+                </MudButton>
+                <MudButton Size="Size.Small"
+                           Variant="Variant.Outlined"
+                           Color="Color.Info"
+                           StartIcon="@Icons.Material.Filled.Fingerprint"
+                           Disabled="@(ModelService.Status.IsBusy || _localModels.Count == 0)"
+                           OnClick="@(() => ModelService.TryStartComputeAllSha256())">
+                    @L["Models.ComputeSha256"]
+                </MudButton>
+                <MudButton Size="Size.Small"
+                           Variant="Variant.Outlined"
+                           Color="Color.Secondary"
+                           StartIcon="@Icons.Material.Filled.CloudSync"
+                           Disabled="@(ModelService.Status.IsBusy || _localModels.Count == 0)"
+                           OnClick="@(() => ModelService.TryStartSyncAllWithCivitai(forceRefresh: false))">
+                    @L["Models.SyncCivitai"]
+                </MudButton>
+
+                <MudSpacer />
+
+                <MudTextField @bind-Value="_searchText"
+                              Placeholder="@L["Models.SearchPlaceholder"]"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              Adornment="Adornment.Start"
+                              AdornmentIcon="@Icons.Material.Filled.Search"
+                              Clearable="true"
+                              Immediate="true"
+                              Style="max-width:300px;" />
+            </div>
+
+            @if (ModelFolders.Count > 0)
+            {
+                <div style="padding:4px 12px; border-bottom:1px solid var(--mud-palette-lines-default); display:flex; flex-wrap:wrap; align-items:center; gap:6px; background:var(--mud-palette-surface);">
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">Folders:</MudText>
+                    @foreach (var folder in ModelFolders)
+                    {
+                        var f = folder;
+                        var cat = ModelService.GetFolderCategory(f);
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" OnClose="@(() => RemoveModelFolder(f))">
+                            @(string.IsNullOrEmpty(cat) ? f : $"[{cat}] {f}")
+                        </MudChip>
+                    }
+                    @if (_categories.Count > 0)
+                    {
+                        <MudDivider Vertical="true" FlexItem="true" Class="mx-1" />
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">Category:</MudText>
+                        <MudChip T="string" Size="Size.Small" Color="@(_selectedCategory == null ? Color.Info : Color.Default)"
+                                 Variant="@(_selectedCategory == null ? Variant.Filled : Variant.Outlined)"
+                                 OnClick="@(() => SelectCategory(null))">All</MudChip>
+                        @foreach (var c in _categories)
+                        {
+                            var catName = c;
+                            <MudChip T="string" Size="Size.Small" Color="@(_selectedCategory == catName ? Color.Info : Color.Default)"
+                                     Variant="@(_selectedCategory == catName ? Variant.Filled : Variant.Outlined)"
+                                     OnClick="@(() => SelectCategory(catName))">@catName</MudChip>
+                        }
+                    }
+                    @if (_baseModels.Count > 0)
+                    {
+                        <MudDivider Vertical="true" FlexItem="true" Class="mx-1" />
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">Base:</MudText>
+                        <MudChip T="string" Size="Size.Small" Color="@(_selectedBaseModel == null ? Color.Primary : Color.Default)"
+                                 Variant="@(_selectedBaseModel == null ? Variant.Filled : Variant.Outlined)"
+                                 OnClick="@(() => SelectBaseModel(null))">All</MudChip>
+                        @foreach (var bm in _baseModels)
+                        {
+                            var b = bm;
+                            <MudChip T="string" Size="Size.Small" Color="@(_selectedBaseModel == b ? Color.Primary : Color.Default)"
+                                     Variant="@(_selectedBaseModel == b ? Variant.Filled : Variant.Outlined)"
+                                     OnClick="@(() => SelectBaseModel(b))">@b</MudChip>
+                        }
+                    }
+                </div>
+            }
+
+            <div class="dt-grid-scroll">
+                @if (ModelFolders.Count == 0)
+                {
+                    <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="height:100%; opacity:0.8;" Spacing="2">
+                        <MudIcon Icon="@Icons.Material.Outlined.Memory" Style="font-size:64px;" />
+                        <MudText Typo="Typo.h6">@L["Models.NoFoldersTitle"]</MudText>
+                        <MudText Typo="Typo.body2" Color="Color.Secondary">
+                            @L["Models.NoFoldersDesc"]
+                        </MudText>
+                        <MudStack Row="true" Spacing="2">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CreateNewFolder" OnClick="AddModelFolderAsync">
+                                Add Model Folder
+                            </MudButton>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Info" StartIcon="@Icons.Material.Filled.Description" OnClick="OpenImportYamlDialogAsync">
+                                Import extra_model_paths.yaml
+                            </MudButton>
+                        </MudStack>
+                    </MudStack>
+                }
+                else if (FilteredLocalModels.Count == 0)
+                {
+                    <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="height:100%; opacity:0.8;" Spacing="1">
+                        <MudIcon Icon="@Icons.Material.Outlined.SearchOff" Style="font-size:48px;" />
+                        <MudText Typo="Typo.subtitle1">No models match the current filter</MudText>
+                        @if (_localModels.Count == 0)
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => ModelService.TryStartScanFolders())">
+                                Scan Model Folders Now
+                            </MudButton>
+                        }
+                    </MudStack>
+                }
+                else
+                {
+                    <MudStack Spacing="2">
+                        @foreach (var m in PagedLocalModels)
+                        {
+                            var model = m;
+                            var usageCount = GetMatchedLibraryImageCount(model);
+                            var hasCivitaiMatch = model.Civitai is { NotFound: false, ModelId: > 0 };
+                            var hasLocalPreview = !string.IsNullOrEmpty(model.LocalPreviewPath);
+                            var previewSrc = hasLocalPreview
+                                ? $"/api/models/preview/{model.PreviewKey}?v={model.LastWriteTicks}"
+                                : (hasCivitaiMatch ? model.Civitai!.PreviewImageUrl : null);
+                            var previewBlur = !hasLocalPreview && (model.Civitai?.PreviewNsfw == true) && _blurNsfw;
+                            var isVideoPreview = !string.IsNullOrEmpty(previewSrc) && (
+                                (!hasLocalPreview && model.Civitai?.PreviewIsVideo == true)
+                                || IsLikelyVideoUrl(previewSrc)
+                                || _videoFallbackUrls.Contains(previewSrc));
+                            var displayBaseModel = hasCivitaiMatch && !string.IsNullOrEmpty(model.Civitai!.BaseModel)
+                                ? model.Civitai.BaseModel
+                                : model.MetadataBaseModel;
+                            var displayTriggers = hasCivitaiMatch && model.Civitai!.TrainedWords.Count > 0
+                                ? model.Civitai.TrainedWords
+                                : model.MetadataTags;
+                            var isHashingThis = _busyPaths.Contains(model.FullPath);
+
+                            <MudPaper Outlined="true" Class="pa-3">
+                                <MudStack Row="true" AlignItems="AlignItems.Start" Spacing="3">
+                                    @if (!string.IsNullOrEmpty(previewSrc))
+                                    {
+                                        var currentPreviewUrl = previewSrc;
+                                        <div style="position:relative; width:72px; height:72px; border-radius:6px; overflow:hidden; flex-shrink:0; background:rgba(128,128,128,0.15);">
+                                            @if (isVideoPreview)
+                                            {
+                                                <video @key="currentPreviewUrl"
+                                                       src="@currentPreviewUrl"
+                                                       muted="muted"
+                                                       loop
+                                                       playsinline
+                                                       preload="metadata"
+                                                       onloadedmetadata="this.muted=true;this.volume=0;"
+                                                       onvolumechange="this.muted=true;this.volume=0;"
+                                                       onmouseenter="this.muted=true;this.volume=0;this.play().catch(()=>{})"
+                                                       onmouseleave="this.pause(); this.currentTime = 0;"
+                                                       style="width:100%; height:100%; object-fit:cover; @(previewBlur ? "filter:blur(12px);" : "")">
+                                                </video>
+                                                <span style="position:absolute; right:3px; bottom:3px; background:rgba(0,0,0,0.75); color:#fff; font-size:9px; padding:1px 4px; border-radius:3px; pointer-events:none;">▶</span>
+                                            }
+                                            else
+                                            {
+                                                <img src="@currentPreviewUrl"
+                                                     alt="@model.Filename"
+                                                     loading="lazy"
+                                                     referrerpolicy="no-referrer"
+                                                     @onerror="@(() => MarkPreviewAsVideo(currentPreviewUrl))"
+                                                     style="width:100%; height:100%; object-fit:cover; @(previewBlur ? "filter:blur(12px);" : "")" />
+                                            }
+                                        </div>
+                                    }
+
+                                    <MudStack Spacing="1" Style="flex:1; min-width:0;">
+                                        <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="1">
+                                            <MudText Typo="Typo.subtitle1" Style="font-weight:600; word-break:break-all;">
+                                                @(hasCivitaiMatch ? model.Civitai!.ModelName : model.Filename)
+                                            </MudText>
+                                            @if (!string.IsNullOrEmpty(model.Category))
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">
+                                                    @model.Category
+                                                </MudChip>
+                                            }
+                                            @if (hasCivitaiMatch && !string.IsNullOrEmpty(model.Civitai!.VersionName))
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">
+                                                    @model.Civitai.VersionName
+                                                </MudChip>
+                                            }
+                                            @if (!string.IsNullOrEmpty(displayBaseModel))
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                                                    @displayBaseModel
+                                                </MudChip>
+                                            }
+                                            @if (hasCivitaiMatch && !string.IsNullOrEmpty(model.Civitai!.ModelType))
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Variant="Variant.Text">
+                                                    @model.Civitai.ModelType
+                                                </MudChip>
+                                            }
+                                            @if (hasCivitaiMatch && string.Equals(model.Civitai!.SourceHost, "civitai.red", StringComparison.OrdinalIgnoreCase))
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">
+                                                    civitai.red
+                                                </MudChip>
+                                            }
+                                            @if (model.Civitai?.NotFound == true)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">
+                                                    @L["Models.NotOnCivitai"]
+                                                </MudChip>
+                                            }
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text">
+                                                @FileUtility.ToIECPrefix(model.FileSize).FormattedSize
+                                            </MudChip>
+                                            @if (usageCount > 0)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined"
+                                                         OnClick="@(() => OpenModelInGallery(model.Filename, model.AutoV2 ?? model.LegacyHash))">
+                                                    @usageCount.ToString("N0") media
+                                                </MudChip>
+                                            }
+                                        </MudStack>
+
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary" Style="word-break:break-all;">
+                                            @model.RelativePath
+                                            @if (!string.IsNullOrEmpty(model.AutoV2))
+                                            {
+                                                <span> | AutoV2: <b>@model.AutoV2</b></span>
+                                            }
+                                            @if (!string.IsNullOrEmpty(model.LegacyHash))
+                                            {
+                                                <span> | Legacy: @model.LegacyHash</span>
+                                            }
+                                        </MudText>
+
+                                        @if (displayTriggers.Count > 0)
+                                        {
+                                            <MudStack Row="true" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center" Spacing="1">
+                                                <MudText Typo="Typo.caption" Color="Color.Secondary">@L["Models.Triggers"]</MudText>
+                                                @foreach (var word in displayTriggers.Take(12))
+                                                {
+                                                    var w = word;
+                                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary"
+                                                             OnClick="@(() => CopyTextAsync(w, $"Copied trigger: {w}"))">
+                                                        @w
+                                                    </MudChip>
+                                                }
+                                            </MudStack>
+                                        }
+                                    </MudStack>
+
+                                    <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Style="flex-shrink:0;">
+                                        @if (string.IsNullOrEmpty(model.Sha256))
+                                        {
+                                            <MudButton Size="Size.Small"
+                                                       Variant="Variant.Outlined"
+                                                       Disabled="@(isHashingThis || ModelService.Status.IsBusy)"
+                                                       OnClick="@(() => ComputeSingleSha256Async(model))">
+                                                @(isHashingThis ? "Hashing..." : "SHA256")
+                                            </MudButton>
+                                        }
+                                        else
+                                        {
+                                            <MudTooltip Text="Copy AutoV2 Hash">
+                                                <MudIconButton Icon="@Icons.Material.Filled.Fingerprint"
+                                                               Size="Size.Small"
+                                                               OnClick="@(() => CopyTextAsync(model.AutoV2!, $"Copied AutoV2: {model.AutoV2}"))" />
+                                            </MudTooltip>
+                                        }
+
+                                        <MudTooltip Text="@(hasCivitaiMatch ? "Re-sync with Civitai" : "Lookup on Civitai")">
+                                            <MudIconButton Icon="@Icons.Material.Filled.CloudSync"
+                                                           Size="Size.Small"
+                                                           Color="@(hasCivitaiMatch ? Color.Secondary : Color.Default)"
+                                                           Disabled="@(isHashingThis || ModelService.Status.IsBusy)"
+                                                           OnClick="@(() => LookupSingleModelCivitaiAsync(model, forceRefresh: model.Civitai != null))" />
+                                        </MudTooltip>
+
+                                        @if (hasCivitaiMatch && !string.IsNullOrEmpty(model.Civitai!.PageUrl))
+                                        {
+                                            <MudTooltip Text="Open on Civitai">
+                                                <MudIconButton Icon="@Icons.Material.Filled.OpenInNew"
+                                                               Size="Size.Small"
+                                                               Color="Color.Primary"
+                                                               Href="@model.Civitai.PageUrl"
+                                                               Target="_blank" />
+                                            </MudTooltip>
+                                        }
+
+                                        <MudTooltip Text="Reveal in File Manager">
+                                            <MudIconButton Icon="@Icons.Material.Filled.FolderOpen"
+                                                           Size="Size.Small"
+                                                           OnClick="@(() => RevealFileAsync(model.FullPath))" />
+                                        </MudTooltip>
+
+                                        <MudTooltip Text="View Matching Media in Gallery">
+                                            <MudIconButton Icon="@Icons.Material.Filled.PhotoLibrary"
+                                                           Size="Size.Small"
+                                                           Color="Color.Primary"
+                                                           OnClick="@(() => OpenModelInGallery(model.Filename, model.AutoV2 ?? model.LegacyHash))" />
+                                        </MudTooltip>
+                                    </MudStack>
+                                </MudStack>
+                            </MudPaper>
+                        }
+                    </MudStack>
+                }
+            </div>
+
+            <div class="dt-footer">
+                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                    Showing @FilteredLocalModels.Count local model(s)
+                    @if (!string.IsNullOrEmpty(ModelService.Status.Message) && !ModelService.Status.IsBusy && ModelService.Status.Message != "Idle")
+                    {
+                        <span> | @ModelService.Status.Message</span>
+                    }
+                </MudText>
+                @if (LocalTotalPages > 1)
+                {
+                    <MudPagination Count="LocalTotalPages"
+                                   Selected="_localPage"
+                                   SelectedChanged="@(p => _localPage = p)"
+                                   BoundaryCount="1"
+                                   MiddleCount="3"
+                                   Size="Size.Small" />
+                }
+            </div>
+        }
+        else
+        {
+            @* Used in Library (DB Aggregation) *@
+            <div class="dt-toolbar">
+                <MudTextField @bind-Value="_libSearchText"
+                              Placeholder="@L["Models.LibSearchPlaceholder"]"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              Adornment="Adornment.Start"
+                              AdornmentIcon="@Icons.Material.Filled.Search"
+                              Clearable="true"
+                              Immediate="true"
+                              Style="max-width:360px;" />
+                <MudSpacer />
+                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                    @FilteredLibraryModels.Count model entries found in scanned images/videos
+                </MudText>
+            </div>
+
+            <div class="dt-grid-scroll">
+                @if (FilteredLibraryModels.Count == 0)
+                {
+                    <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="height:100%; opacity:0.8;" Spacing="1">
+                        <MudIcon Icon="@Icons.Material.Outlined.Memory" Style="font-size:56px;" />
+                        <MudText Typo="Typo.subtitle1">No model references found in library</MudText>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                            Scan images/videos with A1111 or ComfyUI checkpoint metadata to see model usage here.
+                        </MudText>
+                    </MudStack>
+                }
+                else
+                {
+                    <MudStack Spacing="2">
+                        @foreach (var entry in PagedLibraryModels)
+                        {
+                            var row = entry;
+                            var (local, civitai) = ModelService.MatchLibraryModel(row.Name, row.Hash);
+                            var hasCivitaiMatch = civitai is { NotFound: false, ModelId: > 0 };
+                            var displayTitle = !string.IsNullOrWhiteSpace(row.Name)
+                                ? row.Name
+                                : (hasCivitaiMatch ? civitai!.ModelName : (local?.Filename ?? row.Hash ?? "(unknown)"));
+
+                            <MudPaper Outlined="true" Class="pa-3">
+                                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Spacing="2">
+                                    <MudStack Spacing="1" Style="min-width:0; flex:1;">
+                                        <MudStack Row="true" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="1">
+                                            <MudText Typo="Typo.subtitle2" Style="word-break:break-all;">@displayTitle</MudText>
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">
+                                                @row.ImageCount.ToString("N0") media
+                                            </MudChip>
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text">
+                                                @row.Source
+                                            </MudChip>
+                                            @if (local != null)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined">
+                                                    Local Match
+                                                </MudChip>
+                                            }
+                                            @if (hasCivitaiMatch)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Secondary" Variant="Variant.Outlined">
+                                                    Civitai: @civitai!.ModelName
+                                                </MudChip>
+                                                @if (!string.IsNullOrEmpty(civitai!.BaseModel))
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                                                        @civitai.BaseModel
+                                                    </MudChip>
+                                                }
+                                            }
+                                        </MudStack>
+                                        @if (!string.IsNullOrWhiteSpace(row.Hash))
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                                Hash: @row.Hash
+                                                @if (local != null)
+                                                {
+                                                    <span> | File: @local.RelativePath</span>
+                                                }
+                                            </MudText>
+                                        }
+                                    </MudStack>
+
+                                    <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                        @if (!string.IsNullOrWhiteSpace(row.Hash))
+                                        {
+                                            <MudTooltip Text="Lookup Hash on Civitai">
+                                                <MudIconButton Icon="@Icons.Material.Filled.CloudSync"
+                                                               Size="Size.Small"
+                                                               OnClick="@(() => LookupHashCivitaiAsync(row.Hash!))" />
+                                            </MudTooltip>
+                                        }
+                                        @if (hasCivitaiMatch && !string.IsNullOrEmpty(civitai!.PageUrl))
+                                        {
+                                            <MudTooltip Text="Open on Civitai">
+                                                <MudIconButton Icon="@Icons.Material.Filled.OpenInNew"
+                                                               Size="Size.Small"
+                                                               Color="Color.Primary"
+                                                               Href="@civitai.PageUrl"
+                                                               Target="_blank" />
+                                            </MudTooltip>
+                                        }
+                                        <MudButton Size="Size.Small"
+                                                   Variant="Variant.Outlined"
+                                                   Color="Color.Primary"
+                                                   StartIcon="@Icons.Material.Filled.PhotoLibrary"
+                                                   OnClick="@(() => OpenLibraryModelInGallery(row))">
+                                            Gallery
+                                        </MudButton>
+                                    </MudStack>
+                                </MudStack>
+                            </MudPaper>
+                        }
+                    </MudStack>
+                }
+            </div>
+
+            <div class="dt-footer">
+                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                    Page @_libPage / @Math.Max(1, LibraryTotalPages)
+                </MudText>
+                @if (LibraryTotalPages > 1)
+                {
+                    <MudPagination Count="LibraryTotalPages"
+                                   Selected="_libPage"
+                                   SelectedChanged="@(p => _libPage = p)"
+                                   BoundaryCount="1"
+                                   MiddleCount="3"
+                                   Size="Size.Small" />
+                }
+            </div>
+        }
+    </div>
+</MudMainContent>
+
+@code {
+    private const int PageSize = 30;
+
+    private int _activeTab;
+    private bool _blurNsfw = true;
+    private string _searchText = string.Empty;
+    private string _libSearchText = string.Empty;
+    private string? _selectedBaseModel;
+    private string? _selectedCategory;
+    private int _localPage = 1;
+    private int _libPage = 1;
+
+    private List<LocalModelRecord> _localModels = new();
+    private List<DataStore.LibraryModelUsage> _libraryModels = new();
+    private List<string> _baseModels = new();
+    private List<string> _categories = new();
+    private readonly HashSet<string> _busyPaths = new();
+    private readonly HashSet<string> _videoFallbackUrls = new(StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsLikelyVideoUrl(string url)
+    {
+        var pathPart = url.Split('?', '#')[0];
+        return pathPart.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)
+               || pathPart.EndsWith(".webm", StringComparison.OrdinalIgnoreCase)
+               || pathPart.EndsWith(".mov", StringComparison.OrdinalIgnoreCase)
+               || pathPart.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void MarkPreviewAsVideo(string url)
+    {
+        if (!url.StartsWith("/api/models/preview/", StringComparison.OrdinalIgnoreCase))
+        {
+            _videoFallbackUrls.Add(url);
+        }
+    }
+
+    private List<string> ModelFolders => SettingsService.Current.ModelFolders ?? new List<string>();
+
+    private double TaskProgressPercent => ModelService.Status.Total > 0
+        ? (double)ModelService.Status.Processed * 100.0 / ModelService.Status.Total
+        : 0;
+
+    private List<LocalModelRecord> FilteredLocalModels
+    {
+        get
+        {
+            IEnumerable<LocalModelRecord> q = _localModels;
+            if (!string.IsNullOrEmpty(_selectedCategory))
+            {
+                q = q.Where(m => string.Equals(m.Category, _selectedCategory, StringComparison.OrdinalIgnoreCase));
+            }
+            if (!string.IsNullOrEmpty(_selectedBaseModel))
+            {
+                q = q.Where(m => string.Equals(m.Civitai?.BaseModel, _selectedBaseModel, StringComparison.OrdinalIgnoreCase));
+            }
+            if (!string.IsNullOrWhiteSpace(_searchText))
+            {
+                var term = _searchText.Trim();
+                q = q.Where(m =>
+                    m.Filename.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || m.RelativePath.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || (m.Category?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (m.LegacyHash?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (m.Sha256?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (m.Civitai?.ModelName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (m.Civitai?.BaseModel?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (m.Civitai?.TrainedWords.Any(w => w.Contains(term, StringComparison.OrdinalIgnoreCase)) ?? false));
+            }
+            return q.ToList();
+        }
+    }
+
+    private int LocalTotalPages => Math.Max(1, (int)Math.Ceiling(FilteredLocalModels.Count / (double)PageSize));
+    private IEnumerable<LocalModelRecord> PagedLocalModels => FilteredLocalModels.Skip((Math.Clamp(_localPage, 1, LocalTotalPages) - 1) * PageSize).Take(PageSize);
+
+    private List<DataStore.LibraryModelUsage> FilteredLibraryModels
+    {
+        get
+        {
+            IEnumerable<DataStore.LibraryModelUsage> q = _libraryModels;
+            if (!string.IsNullOrWhiteSpace(_libSearchText))
+            {
+                var term = _libSearchText.Trim();
+                q = q.Where(m =>
+                    (m.Name?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                    || (m.Hash?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false));
+            }
+            return q.ToList();
+        }
+    }
+
+    private int LibraryTotalPages => Math.Max(1, (int)Math.Ceiling(FilteredLibraryModels.Count / (double)PageSize));
+    private IEnumerable<DataStore.LibraryModelUsage> PagedLibraryModels => FilteredLibraryModels.Skip((Math.Clamp(_libPage, 1, LibraryTotalPages) - 1) * PageSize).Take(PageSize);
+
+    protected override void OnInitialized()
+    {
+        _blurNsfw = SettingsService.Current.BlurNsfw;
+        ModelService.OnChanged += HandleModelServiceChanged;
+        L.OnLanguageChanged += HandleLanguageChanged;
+        ReloadAll();
+
+        // If no local model folders are configured yet, default to Used in Library when library has models
+        if (_localModels.Count == 0 && ModelFolders.Count == 0 && _libraryModels.Count > 0)
+        {
+            _activeTab = 1;
+        }
+    }
+
+    private void ReloadAll()
+    {
+        _localModels = ModelService.GetLocalModels();
+        _categories = _localModels
+            .Select(m => m.Category)
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+            .Cast<string>()
+            .ToList();
+        _baseModels = _localModels
+            .Select(m => m.Civitai?.BaseModel)
+            .Where(b => !string.IsNullOrWhiteSpace(b))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(b => b, StringComparer.OrdinalIgnoreCase)
+            .Cast<string>()
+            .ToList();
+
+        var s = SettingsService.Current;
+        _libraryModels = DataStore.GetLibraryModels(s.HideNsfw, s.HideDeleted, s.HideUnavailable);
+    }
+
+    private void SwitchTab(int tab)
+    {
+        _activeTab = tab;
+    }
+
+    private void SelectCategory(string? category)
+    {
+        _selectedCategory = category;
+        _localPage = 1;
+    }
+
+    private async Task OpenImportYamlDialogAsync()
+    {
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true };
+        var dialog = await DialogService.ShowAsync<ImportExtraModelPathsDialog>("Import ComfyUI extra_model_paths.yaml", options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+        {
+            ReloadAll();
+        }
+    }
+
+    private void SelectBaseModel(string? baseModel)
+    {
+        _selectedBaseModel = baseModel;
+        _localPage = 1;
+    }
+
+    private int GetMatchedLibraryImageCount(LocalModelRecord model)
+    {
+        int total = 0;
+        var fileNameWithExt = Path.GetFileName(model.FullPath);
+        foreach (var row in _libraryModels)
+        {
+            bool match = false;
+            if (!string.IsNullOrEmpty(row.Hash))
+            {
+                if (string.Equals(row.Hash, model.AutoV2, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(row.Hash, model.LegacyHash, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrEmpty(model.Sha256) && model.Sha256.StartsWith(row.Hash, StringComparison.OrdinalIgnoreCase)))
+                {
+                    match = true;
+                }
+            }
+            if (!match && !string.IsNullOrEmpty(row.Name))
+            {
+                var rowStem = Path.GetFileNameWithoutExtension(row.Name);
+                if (string.Equals(rowStem, model.Filename, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(Path.GetFileName(row.Name), fileNameWithExt, StringComparison.OrdinalIgnoreCase))
+                {
+                    match = true;
+                }
+            }
+            if (match) total += row.ImageCount;
+        }
+        return total;
+    }
+
+    private async Task AddModelFolderAsync()
+    {
+        var initial = ModelFolders.FirstOrDefault(Directory.Exists);
+        var parameters = new DialogParameters<DirectoryPickerDialog>
+        {
+            { x => x.InitialPath, initial }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true };
+        var dialog = await DialogService.ShowAsync<DirectoryPickerDialog>("Select Checkpoint / Model Folder", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: string picked } && !string.IsNullOrWhiteSpace(picked))
+        {
+            ModelService.AddModelFolder(picked);
+            Snackbar.Add($"Added model folder: {picked}", Severity.Success);
+            ModelService.TryStartScanFolders(computeSha256: false);
+        }
+    }
+
+    private void RemoveModelFolder(string folder)
+    {
+        ModelService.RemoveModelFolder(folder);
+        ReloadAll();
+        Snackbar.Add($"Removed model folder: {folder}", Severity.Info);
+    }
+
+    private async Task ComputeSingleSha256Async(LocalModelRecord model)
+    {
+        _busyPaths.Add(model.FullPath);
+        StateHasChanged();
+        try
+        {
+            var sha = await ModelService.ComputeSingleSha256Async(model.FullPath);
+            if (!string.IsNullOrEmpty(sha))
+            {
+                Snackbar.Add($"SHA256 computed (AutoV2: {sha[..10]}).", Severity.Success);
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"SHA256 failed: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _busyPaths.Remove(model.FullPath);
+            ReloadAll();
+            StateHasChanged();
+        }
+    }
+
+    private async Task LookupSingleModelCivitaiAsync(LocalModelRecord model, bool forceRefresh)
+    {
+        _busyPaths.Add(model.FullPath);
+        StateHasChanged();
+        try
+        {
+            if (string.IsNullOrEmpty(model.Sha256))
+            {
+                Snackbar.Add($"Computing SHA256 for {model.Filename} before Civitai lookup...", Severity.Info);
+                await ModelService.ComputeSingleSha256Async(model.FullPath);
+                ReloadAll();
+                model = _localModels.FirstOrDefault(m => m.FullPath == model.FullPath) ?? model;
+            }
+
+            var hash = model.Sha256 ?? model.AutoV2 ?? model.LegacyHash;
+            if (string.IsNullOrEmpty(hash))
+            {
+                Snackbar.Add("Could not determine model hash.", Severity.Warning);
+                return;
+            }
+
+            var (info, err) = await ModelService.LookupCivitaiByHashAsync(hash, forceRefresh);
+            if (err != null)
+            {
+                Snackbar.Add($"Civitai error: {err}", Severity.Error);
+            }
+            else if (info?.NotFound == true)
+            {
+                Snackbar.Add($"Model hash {hash} was not found on Civitai.", Severity.Warning);
+            }
+            else if (info != null)
+            {
+                Snackbar.Add($"Matched on Civitai: {info.ModelName} ({info.BaseModel})", Severity.Success);
+            }
+        }
+        finally
+        {
+            _busyPaths.Remove(model.FullPath);
+            ReloadAll();
+            StateHasChanged();
+        }
+    }
+
+    private async Task LookupHashCivitaiAsync(string hash)
+    {
+        var (info, err) = await ModelService.LookupCivitaiByHashAsync(hash, forceRefresh: true);
+        if (err != null)
+        {
+            Snackbar.Add($"Civitai error: {err}", Severity.Error);
+        }
+        else if (info?.NotFound == true)
+        {
+            Snackbar.Add($"Hash {hash} not found on Civitai.", Severity.Warning);
+        }
+        else if (info != null)
+        {
+            Snackbar.Add($"Matched on Civitai: {info.ModelName} ({info.BaseModel})", Severity.Success);
+            StateHasChanged();
+        }
+    }
+
+    private async Task RevealFileAsync(string path)
+    {
+        var (ok, err) = await LocalOs.RevealInFileManagerAsync(path);
+        if (!ok)
+        {
+            Snackbar.Add($"Failed to open file manager: {err}", Severity.Warning);
+        }
+    }
+
+    private async Task CopyTextAsync(string text, string message)
+    {
+        await PlatformBridge.CopyTextAsync(text);
+        Snackbar.Add(message, Severity.Success);
+    }
+
+    private void OpenModelInGallery(string modelName, string? hash)
+    {
+        var query = !string.IsNullOrWhiteSpace(modelName)
+            ? modelName
+            : $"model_hash:{hash}";
+        Navigation.NavigateTo($"/?q={Uri.EscapeDataString(query)}");
+    }
+
+    private void OpenLibraryModelInGallery(DataStore.LibraryModelUsage row)
+    {
+        string query;
+        if (row.Source == "ComfyUI" && !string.IsNullOrWhiteSpace(row.Name))
+        {
+            query = Path.GetFileNameWithoutExtension(row.Name);
+        }
+        else if (!string.IsNullOrWhiteSpace(row.Hash))
+        {
+            query = $"model_hash:{row.Hash}";
+        }
+        else
+        {
+            query = $"model:\"{row.Name}\"";
+        }
+        Navigation.NavigateTo($"/?q={Uri.EscapeDataString(query)}");
+    }
+
+    private void ToggleBlurNsfw()
+    {
+        _blurNsfw = !_blurNsfw;
+        SettingsService.Update(s => s.BlurNsfw = _blurNsfw);
+    }
+
+    private void HandleModelServiceChanged()
+    {
+        InvokeAsync(() =>
+        {
+            ReloadAll();
+            StateHasChanged();
+        });
+    }
+
+    private void HandleLanguageChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        ModelService.OnChanged -= HandleModelServiceChanged;
+        L.OnLanguageChanged -= HandleLanguageChanged;
+    }
+}

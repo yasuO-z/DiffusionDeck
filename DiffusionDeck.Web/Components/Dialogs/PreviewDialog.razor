@@ -1,0 +1,478 @@
+@inject DataStore DataStore
+@inject SettingsService SettingsService
+@inject LocalizationService L
+@inject ILocalOsService LocalOs
+@inject IPlatformBridge PlatformBridge
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@implements IAsyncDisposable
+
+<MudDialog>
+    <DialogContent>
+        <div tabindex="0"
+             @ref="_stageElement"
+             style="outline: none;">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-2">
+                <MudText Typo="Typo.subtitle1" Style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                    @(_current?.FileName ?? "Preview") (@(_index + 1) / @Items.Count)
+                </MudText>
+                <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                    <MudTooltip Text="@L["Meta.Favorite"]">
+                        <MudIconButton Icon="@(_current?.Favorite == true ? Icons.Material.Filled.Favorite : Icons.Material.Outlined.FavoriteBorder)"
+                                       Color="@(_current?.Favorite == true ? Color.Error : Color.Default)"
+                                       Size="Size.Small"
+                                       OnClick="ToggleFavorite" />
+                    </MudTooltip>
+                    <MudTooltip Text="@L["Meta.NSFW"]">
+                        <MudIconButton Icon="@Icons.Material.Filled.VisibilityOff"
+                                       Color="@(_current?.NSFW == true ? Color.Error : Color.Default)"
+                                       Size="Size.Small"
+                                       OnClick="ToggleNsfw" />
+                    </MudTooltip>
+                    <MudTooltip Text="@L["Meta.MarkForDeletion"]">
+                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline"
+                                       Color="@(_current?.ForDeletion == true ? Color.Warning : Color.Default)"
+                                       Size="Size.Small"
+                                       OnClick="ToggleDeleted" />
+                    </MudTooltip>
+                    <MudTooltip Text="@L["Preview.FitActual"]">
+                        <MudIconButton Icon="@(_actualSize ? Icons.Material.Filled.FitScreen : Icons.Material.Filled.ZoomIn)"
+                                       Size="Size.Small"
+                                       OnClick="@(() => _actualSize = !_actualSize)" />
+                    </MudTooltip>
+                    <MudMenu Icon="@Icons.Material.Filled.Collections"
+                             Size="Size.Small"
+                             Dense="true"
+                             AnchorOrigin="Origin.BottomRight"
+                             TransformOrigin="Origin.TopRight"
+                             title="Add / Remove Album">
+                        @if (_allAlbums.Count == 0)
+                        {
+                            <MudMenuItem Disabled="true">No albums created</MudMenuItem>
+                        }
+                        else
+                        {
+                            @foreach (var album in _allAlbums)
+                            {
+                                var inAlbum = _currentAlbumIds.Contains(album.Id);
+                                <MudMenuItem OnClick="@(() => ToggleAlbumAsync(album))">
+                                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                                        <MudIcon Icon="@(inAlbum ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)"
+                                                 Size="Size.Small"
+                                                 Color="@(inAlbum ? Color.Primary : Color.Default)" />
+                                        <span>@album.Name</span>
+                                    </MudStack>
+                                </MudMenuItem>
+                            }
+                        }
+                    </MudMenu>
+                    <MudMenu Icon="@Icons.Material.Filled.Label"
+                             Size="Size.Small"
+                             Dense="true"
+                             AnchorOrigin="Origin.BottomRight"
+                             TransformOrigin="Origin.TopRight"
+                             title="Assign / Remove Tag">
+                        @if (_allTags.Count == 0)
+                        {
+                            <MudMenuItem Disabled="true">No tags created</MudMenuItem>
+                        }
+                        else
+                        {
+                            @foreach (var tag in _allTags)
+                            {
+                                var hasTag = _currentTagIds.Contains(tag.Id);
+                                <MudMenuItem OnClick="@(() => ToggleTagAsync(tag))">
+                                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                                        <MudIcon Icon="@(hasTag ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)"
+                                                 Size="Size.Small"
+                                                 Color="@(hasTag ? Color.Info : Color.Default)" />
+                                        <span>#@tag.Name</span>
+                                    </MudStack>
+                                </MudMenuItem>
+                            }
+                        }
+                    </MudMenu>
+                    <MudTooltip Text="@L["Preview.RevealInFolder"]">
+                        <MudIconButton Icon="@Icons.Material.Filled.FolderOpen"
+                                       Size="Size.Small"
+                                       OnClick="RevealInFolderAsync" />
+                    </MudTooltip>
+                    <MudMenu Icon="@Icons.Material.Filled.ContentCopy"
+                             Size="Size.Small"
+                             Dense="true"
+                             AnchorOrigin="Origin.BottomRight"
+                             TransformOrigin="Origin.TopRight"
+                             title="@L["Meta.Copy"]">
+                        <MudMenuItem OnClick="CopyAllParametersAsync">@L["Meta.CopyAllParams"]</MudMenuItem>
+                        <MudMenuItem Disabled="@string.IsNullOrWhiteSpace(_current?.Prompt)" OnClick="CopyPromptAsync">@L["Meta.CopyPrompt"]</MudMenuItem>
+                        <MudMenuItem Disabled="@string.IsNullOrWhiteSpace(_current?.NegativePrompt)" OnClick="CopyNegativePromptAsync">@L["Meta.CopyNegativePrompt"]</MudMenuItem>
+                        <MudMenuItem Disabled="@(_current is not { Seed: > 0 })" OnClick="CopySeedAsync">@L["Meta.CopySeed"]</MudMenuItem>
+                        <MudMenuItem Disabled="@(string.IsNullOrWhiteSpace(_current?.Model) && string.IsNullOrWhiteSpace(_current?.ModelHash))" OnClick="CopyModelAsync">@L["Meta.CopyModel"]</MudMenuItem>
+                        <MudMenuItem Disabled="@string.IsNullOrWhiteSpace(_current?.Path)" OnClick="CopyPathAsync">@L["Meta.CopyPath"]</MudMenuItem>
+                        @if (!string.IsNullOrWhiteSpace(_current?.Workflow))
+                        {
+                            <MudDivider />
+                            <MudMenuItem OnClick="CopyWorkflowAsync">@L["Meta.CopyWorkflow"]</MudMenuItem>
+                        }
+                    </MudMenu>
+                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="Close" />
+                </MudStack>
+            </MudStack>
+            <div class="dt-preview-stage">
+                @if (_current != null)
+                {
+                    @if (_current.Type == ImageType.Video)
+                    {
+                        <video @key="_current.Id"
+                               src="@MediaUrl.Full(_current.Id, _current.Path)"
+                               controls
+                               autoplay
+                               loop="@SettingsService.Current.LoopVideo"
+                               playsinline
+                               class="dt-preview-img-fit">
+                        </video>
+                    }
+                    else
+                    {
+                        <img src="@MediaUrl.Full(_current.Id, _current.Path)"
+                             alt="@_current.FileName"
+                             class="@(_actualSize ? "dt-preview-img-actual" : "dt-preview-img-fit")"
+                             @onclick="@(() => _actualSize = !_actualSize)" />
+                    }
+                }
+
+                @if (_index > 0)
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.ChevronLeft"
+                                   Variant="Variant.Filled"
+                                   Style="position:absolute; left:12px; top:50%; transform:translateY(-50%); background:rgba(0,0,0,0.55); color:#fff;"
+                                   OnClick="Prev" />
+                }
+                @if (_index < Items.Count - 1)
+                {
+                    <MudIconButton Icon="@Icons.Material.Filled.ChevronRight"
+                                   Variant="Variant.Filled"
+                                   Style="position:absolute; right:12px; top:50%; transform:translateY(-50%); background:rgba(0,0,0,0.55); color:#fff;"
+                                   OnClick="Next" />
+                }
+            </div>
+
+            @if (_current != null)
+            {
+                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mt-2">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                        <MudRating SelectedValue="@(_current.Rating ?? 0)"
+                                   SelectedValueChanged="SetRating"
+                                   MaxValue="5"
+                                   Size="Size.Small" />
+                        <MudText Typo="Typo.caption">
+                            @(_current.Width)x@(_current.Height)
+                            @if (!string.IsNullOrEmpty(_current.Model))
+                            {
+                                <span> | @_current.Model</span>
+                            }
+                            @if (_current.Steps > 0)
+                            {
+                                <span> | Steps: @_current.Steps</span>
+                            }
+                            @if (_current.CFGScale > 0)
+                            {
+                                <span> | CFG: @_current.CFGScale</span>
+                            }
+                            @if (_current.Seed > 0)
+                            {
+                                <span> | Seed: @_current.Seed</span>
+                            }
+                        </MudText>
+                    </MudStack>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @L["Preview.KeysHint"]
+                    </MudText>
+                </MudStack>
+            }
+        </div>
+    </DialogContent>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter]
+    public List<ImageView> Items { get; set; } = new();
+
+    [Parameter]
+    public int InitialIndex { get; set; }
+
+    [Parameter]
+    public EventCallback OnMutated { get; set; }
+
+    private ElementReference _stageElement;
+    private DotNetObjectReference<PreviewDialog>? _dotNetRef;
+    private int _index;
+    private DiffusionDeck.Database.Models.Image? _current;
+    private List<AlbumListItem> _allAlbums = new();
+    private HashSet<int> _currentAlbumIds = new();
+    private List<TagCount> _allTags = new();
+    private HashSet<int> _currentTagIds = new();
+    private bool _actualSize;
+
+    protected override void OnInitialized()
+    {
+        _allAlbums = DataStore.GetAlbumsView().OrderBy(a => a.Order).ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        _allTags = DataStore.GetTagsWithCount().OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        _index = Math.Clamp(InitialIndex, 0, Math.Max(0, Items.Count - 1));
+        LoadCurrent();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                _dotNetRef = DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("dtBridge.attachPreviewKeys", _dotNetRef);
+                await _stageElement.FocusAsync();
+            }
+            catch { }
+        }
+    }
+
+    private void LoadCurrent()
+    {
+        if (_index >= 0 && _index < Items.Count)
+        {
+            _current = DataStore.GetImage(Items[_index].Id);
+            _currentAlbumIds = _current != null
+                ? DataStore.GetImageAlbums(_current.Id).Select(a => a.Id).ToHashSet()
+                : new HashSet<int>();
+            _currentTagIds = _current != null
+                ? DataStore.GetImageTags(_current.Id).ToHashSet()
+                : new HashSet<int>();
+        }
+        else
+        {
+            _current = null;
+            _currentAlbumIds = new HashSet<int>();
+            _currentTagIds = new HashSet<int>();
+        }
+    }
+
+    private void Prev()
+    {
+        if (_index > 0)
+        {
+            _index--;
+            LoadCurrent();
+        }
+    }
+
+    private void Next()
+    {
+        if (_index < Items.Count - 1)
+        {
+            _index++;
+            LoadCurrent();
+        }
+    }
+
+    private async Task ToggleFavorite()
+    {
+        if (_current == null) return;
+        _current.Favorite = !_current.Favorite;
+        DataStore.SetFavorite(_current.Id, _current.Favorite);
+        Items[_index].Favorite = _current.Favorite;
+        await OnMutated.InvokeAsync();
+    }
+
+    private async Task ToggleNsfw()
+    {
+        if (_current == null) return;
+        _current.NSFW = !_current.NSFW;
+        DataStore.SetNSFW(_current.Id, _current.NSFW);
+        Items[_index].NSFW = _current.NSFW;
+        await OnMutated.InvokeAsync();
+    }
+
+    private async Task ToggleDeleted()
+    {
+        if (_current == null) return;
+        _current.ForDeletion = !_current.ForDeletion;
+        DataStore.SetDeleted(_current.Id, _current.ForDeletion);
+        Items[_index].ForDeletion = _current.ForDeletion;
+        await OnMutated.InvokeAsync();
+    }
+
+    private async Task SetRating(int value)
+    {
+        if (_current == null) return;
+        int? newVal = _current.Rating == value ? null : value;
+        _current.Rating = newVal;
+        DataStore.SetRating(_current.Id, newVal);
+        Items[_index].Rating = newVal;
+        await OnMutated.InvokeAsync();
+    }
+
+    private async Task ToggleAlbumAsync(AlbumListItem album)
+    {
+        if (_current == null) return;
+        if (_currentAlbumIds.Contains(album.Id))
+        {
+            DataStore.RemoveImagesFromAlbum(album.Id, new[] { _current.Id });
+            _currentAlbumIds.Remove(album.Id);
+            Snackbar.Add($"Removed from \"{album.Name}\".", Severity.Info);
+        }
+        else
+        {
+            DataStore.AddImagesToAlbum(album.Id, new[] { _current.Id });
+            _currentAlbumIds.Add(album.Id);
+            Snackbar.Add($"Added to \"{album.Name}\".", Severity.Success);
+        }
+        await OnMutated.InvokeAsync();
+    }
+
+    private async Task ToggleTagAsync(TagCount tag)
+    {
+        if (_current == null) return;
+        if (_currentTagIds.Contains(tag.Id))
+        {
+            DataStore.RemoveImageTag(_current.Id, tag.Id);
+            _currentTagIds.Remove(tag.Id);
+            Snackbar.Add($"Removed tag #{tag.Name}.", Severity.Info);
+        }
+        else
+        {
+            DataStore.AddImageTag(_current.Id, tag.Id);
+            _currentTagIds.Add(tag.Id);
+            Snackbar.Add($"Added tag #{tag.Name}.", Severity.Success);
+        }
+        await OnMutated.InvokeAsync();
+    }
+
+    private async Task RevealInFolderAsync()
+    {
+        if (string.IsNullOrEmpty(_current?.Path)) return;
+        var (ok, err) = await LocalOs.RevealInFileManagerAsync(_current.Path);
+        if (!ok)
+        {
+            Snackbar.Add($"Failed to open file manager: {err}", Severity.Warning);
+        }
+    }
+
+    private async Task CopyPromptAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_current?.Prompt)) return;
+        await PlatformBridge.CopyTextAsync(_current.Prompt);
+        Snackbar.Add("Prompt copied.", Severity.Success);
+    }
+
+    private async Task CopyAllParametersAsync()
+    {
+        if (_current == null) return;
+        var text = FileTransferService.FormatAllParameters(_current, null);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            Snackbar.Add("No parameters to copy.", Severity.Info);
+            return;
+        }
+        await PlatformBridge.CopyTextAsync(text);
+        Snackbar.Add("All parameters copied.", Severity.Success);
+    }
+
+    private async Task CopyNegativePromptAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_current?.NegativePrompt)) return;
+        await PlatformBridge.CopyTextAsync(_current.NegativePrompt);
+        Snackbar.Add("Negative prompt copied.", Severity.Success);
+    }
+
+    private async Task CopySeedAsync()
+    {
+        if (_current is not { Seed: > 0 }) return;
+        await PlatformBridge.CopyTextAsync(_current.Seed.ToString());
+        Snackbar.Add("Seed copied.", Severity.Success);
+    }
+
+    private async Task CopyModelAsync()
+    {
+        if (_current == null) return;
+        var text = !string.IsNullOrWhiteSpace(_current.Model) ? _current.Model : _current.ModelHash;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        await PlatformBridge.CopyTextAsync(text);
+        Snackbar.Add("Model copied.", Severity.Success);
+    }
+
+    private async Task CopyPathAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_current?.Path)) return;
+        await PlatformBridge.CopyTextAsync(_current.Path);
+        Snackbar.Add("Path copied.", Severity.Success);
+    }
+
+    private async Task CopyWorkflowAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_current?.Workflow)) return;
+        await PlatformBridge.CopyTextAsync(_current.Workflow);
+        Snackbar.Add("Workflow JSON copied.", Severity.Success);
+    }
+
+    [JSInvokable]
+    public async Task OnPreviewKeyDown(string key)
+    {
+        switch (key)
+        {
+            case "ArrowLeft":
+                Prev();
+                break;
+            case "ArrowRight":
+                Next();
+                break;
+            case "f":
+            case "F":
+                await ToggleFavorite();
+                break;
+            case "n":
+            case "N":
+                await ToggleNsfw();
+                break;
+            case "x":
+            case "X":
+            case "Delete":
+                await ToggleDeleted();
+                break;
+            case "z":
+            case "Z":
+                _actualSize = !_actualSize;
+                break;
+            case "c":
+            case "C":
+                await CopyPromptAsync();
+                break;
+            case "1":
+            case "2":
+            case "3":
+            case "4":
+            case "5":
+                await SetRating(int.Parse(key));
+                break;
+            case "Escape":
+                Close();
+                break;
+        }
+        StateHasChanged();
+    }
+
+    private void Close() => MudDialog.Close(DialogResult.Ok(_index));
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("dtBridge.detachPreviewKeys");
+        }
+        catch { }
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
+    }
+}

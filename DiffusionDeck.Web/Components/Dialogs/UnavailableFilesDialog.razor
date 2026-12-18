@@ -1,0 +1,279 @@
+@inject DataStore DataStore
+@inject UnavailableFilesService UnavailableFilesService
+@inject LocalizationService L
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudDialog>
+    <TitleContent>
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+            <MudIcon Icon="@Icons.Material.Filled.BrokenImage" Color="Color.Warning" />
+            <MudText Typo="Typo.h6">@L["Unavailable.Title"]</MudText>
+        </MudStack>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="3">
+            <MudAlert Severity="@(_currentUnavailableCount > 0 ? Severity.Warning : Severity.Info)" Dense="true">
+                @L.Format("Unavailable.CurrentCount", ("count", _currentUnavailableCount.ToString("N0")))
+            </MudAlert>
+
+            <div>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-1">
+                    <MudText Typo="Typo.subtitle2">@L["Unavailable.RootFolders"]</MudText>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ToggleSelectAll">
+                        @(_folders.All(f => f.Selected) ? L["Common.DeselectAll"] : L["Common.SelectAll"])
+                    </MudButton>
+                </MudStack>
+
+                @if (_folders.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary">@L["Unavailable.NoRootFolders"]</MudText>
+                }
+                else
+                {
+                    <div style="max-height:190px; overflow-y:auto; border:1px solid var(--mud-palette-lines-default); border-radius:6px; padding:4px 8px;">
+                        @foreach (var row in _folders)
+                        {
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="py-1">
+                                <MudCheckBox T="bool"
+                                             @bind-Value="row.Selected"
+                                             Dense="true"
+                                             Disabled="_busy"
+                                             Label="@row.Path" />
+                                @if (!row.ExistsOnDisk)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">
+                                        @L["Common.Offline"]
+                                    </MudChip>
+                                }
+                                else
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Text">
+                                        @L["Common.Online"]
+                                    </MudChip>
+                                }
+                            </MudStack>
+                        }
+                    </div>
+                }
+            </div>
+
+            <MudSwitch T="bool"
+                       @bind-Value="_includeOfflineRoots"
+                       Color="Color.Warning"
+                       Disabled="_busy"
+                       Label="@L["Unavailable.IncludeOffline"]" />
+
+            <MudDivider />
+
+            <div>
+                <MudText Typo="Typo.subtitle2" Class="mb-1">@L["Unavailable.ActionTitle"]</MudText>
+                <MudRadioGroup T="UnavailableScanAction" @bind-Value="_action" Disabled="_busy">
+                    <MudStack Spacing="1">
+                        <MudRadio Value="UnavailableScanAction.MarkUnavailable" Dense="true" Color="Color.Primary">
+                            @L["Unavailable.ActionMark"]
+                        </MudRadio>
+                        <MudRadio Value="UnavailableScanAction.MarkForDeletion" Dense="true" Color="Color.Warning">
+                            @L["Unavailable.ActionDeleteMark"]
+                        </MudRadio>
+                        <MudRadio Value="UnavailableScanAction.RemoveFromDatabase" Dense="true" Color="Color.Error">
+                            @L["Unavailable.ActionRemoveDb"]
+                        </MudRadio>
+                    </MudStack>
+                </MudRadioGroup>
+            </div>
+
+            @if (_busy)
+            {
+                <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+            }
+
+            @if (_lastResult != null)
+            {
+                var actionLabel = _lastResult.Action switch
+                {
+                    UnavailableScanAction.MarkUnavailable => L["Unavailable.ResultMarkedUnavailable"],
+                    UnavailableScanAction.MarkForDeletion => L["Unavailable.ResultMarkedForDeletion"],
+                    UnavailableScanAction.RemoveFromDatabase => L["Unavailable.ResultRemovedFromDb"],
+                    _ => ""
+                };
+                <MudAlert Severity="Severity.Success" Dense="true">
+                    @L.Format("Unavailable.ResultSummary",
+                        ("checked", _lastResult.CheckedCount.ToString("N0")),
+                        ("ms", _lastResult.ElapsedMs),
+                        ("missing", _lastResult.MissingCount.ToString("N0")),
+                        ("action", actionLabel),
+                        ("restored", _lastResult.RestoredCount.ToString("N0")))
+                    @if (_lastResult.OfflineRootCount > 0 && !_includeOfflineRoots)
+                    {
+                        <span>@L.Format("Unavailable.ResultOfflineSkipped", ("count", _lastResult.OfflineRootCount))</span>
+                    }
+                </MudAlert>
+            }
+
+            <MudDivider />
+
+            <MudStack Row="true" Spacing="2" Wrap="Wrap.Wrap">
+                <MudButton Size="Size.Small"
+                           Variant="Variant.Outlined"
+                           Color="Color.Info"
+                           Disabled="@(_busy || _currentUnavailableCount == 0)"
+                           StartIcon="@Icons.Material.Filled.Restore"
+                           OnClick="RestoreReappearedAsync">
+                    @L["Unavailable.RestoreBtn"]
+                </MudButton>
+                <MudButton Size="Size.Small"
+                           Variant="Variant.Outlined"
+                           Color="Color.Error"
+                           Disabled="@(_busy || _currentUnavailableCount == 0)"
+                           StartIcon="@Icons.Material.Filled.DeleteSweep"
+                           OnClick="PurgeAllUnavailableAsync">
+                    @L.Format("Unavailable.PurgeBtn", ("count", _currentUnavailableCount))
+                </MudButton>
+            </MudStack>
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close" Disabled="_busy">@L["Common.Close"]</MudButton>
+        <MudButton Variant="Variant.Filled"
+                   Color="@(_action == UnavailableScanAction.RemoveFromDatabase ? Color.Error : Color.Primary)"
+                   Disabled="@(_busy || !_folders.Any(f => f.Selected))"
+                   StartIcon="@Icons.Material.Filled.Search"
+                   OnClick="RunScanAsync">
+            @L["Unavailable.ScanBtn"]
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    private sealed class RootFolderRow
+    {
+        public int Id { get; init; }
+        public string Path { get; init; } = string.Empty;
+        public bool ExistsOnDisk { get; init; }
+        public bool Selected { get; set; }
+    }
+
+    private List<RootFolderRow> _folders = new();
+    private bool _includeOfflineRoots;
+    private UnavailableScanAction _action = UnavailableScanAction.MarkUnavailable;
+    private bool _busy;
+    private bool _mutated;
+    private int _currentUnavailableCount;
+    private UnavailableScanResult? _lastResult;
+
+    protected override void OnInitialized()
+    {
+        _folders = DataStore.GetRootFolders()
+            .OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(f =>
+            {
+                var exists = !string.IsNullOrWhiteSpace(f.Path) && Directory.Exists(f.Path);
+                return new RootFolderRow
+                {
+                    Id = f.Id,
+                    Path = f.Path,
+                    ExistsOnDisk = exists,
+                    Selected = exists
+                };
+            })
+            .ToList();
+
+        RefreshCount();
+    }
+
+    private void RefreshCount()
+    {
+        _currentUnavailableCount = UnavailableFilesService.GetUnavailableCount();
+    }
+
+    private void ToggleSelectAll()
+    {
+        var selectAll = !_folders.All(f => f.Selected);
+        foreach (var f in _folders)
+        {
+            f.Selected = selectAll;
+        }
+    }
+
+    private async Task RunScanAsync()
+    {
+        var selectedIds = _folders.Where(f => f.Selected).Select(f => f.Id).ToList();
+        if (selectedIds.Count == 0) return;
+
+        if (_action == UnavailableScanAction.RemoveFromDatabase)
+        {
+            var confirm = await DialogService.ShowMessageBox(
+                L["Unavailable.ConfirmRemoveTitle"],
+                L["Unavailable.ConfirmRemoveMsg"],
+                yesText: L["Unavailable.ConfirmRemoveYes"],
+                cancelText: L["Common.Cancel"]);
+            if (confirm != true) return;
+        }
+
+        _busy = true;
+        StateHasChanged();
+        try
+        {
+            _lastResult = await UnavailableFilesService.ScanAsync(selectedIds, _includeOfflineRoots, _action);
+            _mutated = true;
+            RefreshCount();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(L.Format("Unavailable.ScanFailed", ("error", ex.Message)), Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RestoreReappearedAsync()
+    {
+        _busy = true;
+        StateHasChanged();
+        try
+        {
+            var restored = await UnavailableFilesService.RestoreAvailableAsync();
+            if (restored > 0)
+            {
+                _mutated = true;
+                RefreshCount();
+                Snackbar.Add(L.Format("Unavailable.RestoredMsg", ("count", restored)), Severity.Success);
+            }
+            else
+            {
+                Snackbar.Add(L["Unavailable.NoneRestoredMsg"], Severity.Info);
+            }
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task PurgeAllUnavailableAsync()
+    {
+        var confirm = await DialogService.ShowMessageBox(
+            L["Unavailable.ConfirmPurgeTitle"],
+            L.Format("Unavailable.ConfirmPurgeMsg", ("count", _currentUnavailableCount)),
+            yesText: L["Unavailable.ConfirmPurgeYes"],
+            cancelText: L["Common.Cancel"]);
+        if (confirm != true) return;
+
+        var removed = UnavailableFilesService.PurgeAllUnavailableFromDatabase();
+        _mutated = true;
+        RefreshCount();
+        Snackbar.Add(L.Format("Unavailable.RemovedMsg", ("count", removed)), Severity.Success);
+    }
+
+    private void Close()
+    {
+        MudDialog.Close(_mutated ? DialogResult.Ok(true) : DialogResult.Cancel());
+    }
+}

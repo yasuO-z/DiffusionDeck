@@ -1,0 +1,488 @@
+@page "/prompts"
+@inject DataStore DataStore
+@inject SettingsService SettingsService
+@inject LocalizationService L
+@inject IPlatformBridge PlatformBridge
+@inject IDialogService DialogService
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject ILogger<Prompts> UiLogger
+@implements IDisposable
+
+<MudAppBar Elevation="1" Dense="true" Style="height:56px;">
+    <MudButton Variant="Variant.Text"
+               Color="Color.Inherit"
+               StartIcon="@Icons.Material.Filled.ArrowBack"
+               Href="/"
+               Class="mr-2">
+        @L["Common.Gallery"]
+    </MudButton>
+    <MudText Typo="Typo.h6" Style="white-space:nowrap;">@L["Prompts.Title"]</MudText>
+
+    <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small" Class="ml-4">
+        <MudButton Color="@(_activeKind == DataStore.PromptSourceKind.Prompt ? Color.Primary : Color.Default)"
+                   Variant="@(_activeKind == DataStore.PromptSourceKind.Prompt ? Variant.Filled : Variant.Outlined)"
+                   OnClick="@(() => SwitchKind(DataStore.PromptSourceKind.Prompt))">
+            @L["Prompts.TabPrompts"]
+        </MudButton>
+        <MudButton Color="@(_activeKind == DataStore.PromptSourceKind.NegativePrompt ? Color.Primary : Color.Default)"
+                   Variant="@(_activeKind == DataStore.PromptSourceKind.NegativePrompt ? Variant.Filled : Variant.Outlined)"
+                   OnClick="@(() => SwitchKind(DataStore.PromptSourceKind.NegativePrompt))">
+            @L["Prompts.TabNegative"]
+        </MudButton>
+        <MudButton Color="@(_activeKind == DataStore.PromptSourceKind.ComfyNode ? Color.Primary : Color.Default)"
+                   Variant="@(_activeKind == DataStore.PromptSourceKind.ComfyNode ? Variant.Filled : Variant.Outlined)"
+                   OnClick="@(() => SwitchKind(DataStore.PromptSourceKind.ComfyNode))">
+            @L["Prompts.TabComfyUI"]
+        </MudButton>
+    </MudButtonGroup>
+
+    <MudSpacer />
+
+    <MudTooltip Text="@(_blurNsfw ? L["Nav.UnblurNsfw"] : L["Nav.BlurNsfw"])">
+        <MudIconButton Icon="@(_blurNsfw ? Icons.Material.Filled.BlurOn : Icons.Material.Filled.BlurOff)"
+                       Color="@(_blurNsfw ? Color.Warning : Color.Inherit)"
+                       OnClick="ToggleBlurNsfw" />
+    </MudTooltip>
+    <MudTooltip Text="@L["Common.Refresh"]">
+        <MudIconButton Icon="@Icons.Material.Filled.Refresh"
+                       Color="Color.Inherit"
+                       OnClick="LoadPrompts" />
+    </MudTooltip>
+    <ShutdownButton />
+</MudAppBar>
+
+<MudMainContent Style="padding-top:56px;">
+    <div class="dt-prompts-workspace">
+        <section class="dt-prompts-left">
+            <div class="dt-toolbar">
+                <MudTextField @bind-Value="_searchText"
+                              Placeholder="@L["Prompts.SearchPlaceholder"]"
+                              Variant="Variant.Outlined"
+                              Margin="Margin.Dense"
+                              Adornment="Adornment.Start"
+                              AdornmentIcon="@Icons.Material.Filled.Search"
+                              Clearable="true"
+                              Immediate="true"
+                              OnKeyDown="HandleSearchKeyDown"
+                              OnClearButtonClick="ClearSearch"
+                              Style="flex:1; min-width:200px;" />
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           OnClick="LoadPrompts">
+                    @L["Common.Search"]
+                </MudButton>
+            </div>
+
+            <div class="dt-toolbar" style="padding-top:4px; padding-bottom:4px;">
+                <MudCheckBox T="bool"
+                             Value="_fullText"
+                             ValueChanged="OnFullTextChanged"
+                             Dense="true"
+                             Label="@L["Prompts.FullText"]" />
+                <div style="display:flex; align-items:center; gap:8px; width:200px; opacity:@(_fullText ? "1" : "0.45");">
+                    <MudText Typo="Typo.caption">Dist:</MudText>
+                    <MudSlider T="int"
+                               Value="_distance"
+                               ValueChanged="OnDistanceChanged"
+                               Disabled="@(!_fullText)"
+                               Min="0"
+                               Max="150"
+                               Step="5"
+                               Size="Size.Small" />
+                    <MudText Typo="Typo.caption" Style="min-width:28px;">@_distance</MudText>
+                </div>
+                <MudSpacer />
+                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                    @L.Format("Prompts.Stats", ("unique", _prompts.Count.ToString("N0")), ("uses", _totalUses.ToString("N0")))
+                </MudText>
+            </div>
+
+            <div class="dt-prompts-list">
+                @if (_prompts.Count == 0)
+                {
+                    <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="height:100%; opacity:0.75;" Spacing="1">
+                        <MudIcon Icon="@Icons.Material.Outlined.TextSnippet" Style="font-size:48px;" />
+                        <MudText Typo="Typo.subtitle1">@L["Prompts.NoneFound"]</MudText>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                            @if (_activeKind != DataStore.PromptSourceKind.ComfyNode)
+                            {
+                                <span>Try switching to the ComfyUI tab if your library uses ComfyUI workflows.</span>
+                            }
+                            else
+                            {
+                                <span>Adjust your filter or scan media folders with workflow metadata.</span>
+                            }
+                        </MudText>
+                    </MudStack>
+                }
+                else
+                {
+                    @foreach (var row in PagedPrompts)
+                    {
+                        var promptText = row.Prompt ?? string.Empty;
+                        var isSelected = _selectedPrompt != null && _selectedPrompt.Prompt == row.Prompt;
+                        <div class="dt-prompt-row @(isSelected ? "active" : "")"
+                             title="@promptText"
+                             @onclick="@(() => SelectPrompt(row))">
+                            <div class="dt-prompt-row-text">@promptText</div>
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Style="flex-shrink:0;" @onclick:stopPropagation="true">
+                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">
+                                    @row.Usage.ToString("N0")
+                                </MudChip>
+                                <MudIconButton Icon="@Icons.Material.Filled.ContentCopy"
+                                               Size="Size.Small"
+                                               title="Copy prompt"
+                                               OnClick="@(() => CopyPromptAsync(promptText))" />
+                                <MudIconButton Icon="@Icons.Material.Filled.OpenInNew"
+                                               Size="Size.Small"
+                                               title="Search in Gallery"
+                                               OnClick="@(() => OpenInGallery(promptText))" />
+                            </MudStack>
+                        </div>
+                    }
+                }
+            </div>
+
+            <div class="dt-footer">
+                <MudText Typo="Typo.caption" Color="Color.Secondary">
+                    Page @_promptPage / @Math.Max(1, PromptTotalPages)
+                </MudText>
+                @if (PromptTotalPages > 1)
+                {
+                    <MudPagination Count="PromptTotalPages"
+                                   Selected="_promptPage"
+                                   SelectedChanged="OnPromptPageChanged"
+                                   BoundaryCount="1"
+                                   MiddleCount="3"
+                                   Size="Size.Small" />
+                }
+            </div>
+        </section>
+
+        <section class="dt-prompts-right">
+            @if (_selectedPrompt == null)
+            {
+                <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="height:100%; opacity:0.75;" Spacing="1">
+                    <MudIcon Icon="@Icons.Material.Outlined.PhotoLibrary" Style="font-size:56px;" />
+                    <MudText Typo="Typo.subtitle1">@L["Prompts.SelectPrompt"]</MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @L["Prompts.SelectHint"]
+                    </MudText>
+                </MudStack>
+            }
+            else
+            {
+                <div style="padding:10px 12px; border-bottom:1px solid var(--mud-palette-lines-default); background:var(--mud-palette-surface);">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-1">
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                            @L.Format("Prompts.MatchingMedia", ("count", _mediaTotalCount.ToString("N0")))
+                        </MudText>
+                        <MudStack Row="true" Spacing="1">
+                            <MudButton Size="Size.Small"
+                                       Variant="Variant.Outlined"
+                                       StartIcon="@Icons.Material.Filled.ContentCopy"
+                                       OnClick="@(() => CopyPromptAsync(_selectedPrompt.Prompt ?? string.Empty))">
+                                @L["Common.Copy"]
+                            </MudButton>
+                            <MudButton Size="Size.Small"
+                                       Variant="Variant.Outlined"
+                                       Color="Color.Primary"
+                                       StartIcon="@Icons.Material.Filled.OpenInNew"
+                                       OnClick="@(() => OpenInGallery(_selectedPrompt.Prompt ?? string.Empty))">
+                                @L["Prompts.SearchInGallery"]
+                            </MudButton>
+                        </MudStack>
+                    </MudStack>
+                    <div class="dt-prompt-box" style="max-height:110px;">@_selectedPrompt.Prompt</div>
+                </div>
+
+                <div class="dt-grid-scroll">
+                    @if (_matchingMedia.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="pa-4">
+                            No visible media matches this prompt under current visibility settings.
+                        </MudText>
+                    }
+                    else
+                    {
+                        <div class="dt-thumb-grid" style="--thumb-size: 168px;">
+                            @for (int i = 0; i < _matchingMedia.Count; i++)
+                            {
+                                var idx = i;
+                                var item = _matchingMedia[idx];
+                                var shouldBlur = item.NSFW && _blurNsfw;
+
+                                <div class="dt-thumb-card"
+                                     @onclick="@(() => OpenPreviewAsync(idx))">
+                                    <img src="@MediaUrl.Thumb(item.Id, item.Path, 224)"
+                                         alt="@Path.GetFileName(item.Path)"
+                                         loading="lazy"
+                                         class="dt-thumb-img @(shouldBlur ? "nsfw-blur" : "")" />
+
+                                    @if (item.Type == ImageType.Video)
+                                    {
+                                        <span class="dt-video-badge" style="left:6px;">▶ VIDEO</span>
+                                    }
+
+                                    <div class="dt-thumb-badges">
+                                        @if (item.Favorite)
+                                        {
+                                            <span class="dt-badge fav">♥</span>
+                                        }
+                                        @if (item.Rating is > 0)
+                                        {
+                                            <span class="dt-badge rating">★@item.Rating</span>
+                                        }
+                                        @if (item.NSFW)
+                                        {
+                                            <span class="dt-badge nsfw">NSFW</span>
+                                        }
+                                        @if (item.ForDeletion)
+                                        {
+                                            <span class="dt-badge deleted">DEL</span>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="dt-footer">
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        Page @_mediaPage / @Math.Max(1, _mediaTotalPages)
+                    </MudText>
+                    @if (_mediaTotalPages > 1)
+                    {
+                        <MudPagination Count="_mediaTotalPages"
+                                       Selected="_mediaPage"
+                                       SelectedChanged="OnMediaPageChanged"
+                                       BoundaryCount="1"
+                                       MiddleCount="3"
+                                       Size="Size.Small" />
+                    }
+                </div>
+            }
+        </section>
+    </div>
+</MudMainContent>
+
+@code {
+    private const int PromptPageSize = 50;
+    private const int MediaPageSize = 60;
+
+    private DataStore.PromptSourceKind _activeKind = DataStore.PromptSourceKind.Prompt;
+    private string _searchText = string.Empty;
+    private bool _fullText;
+    private int _distance = 25;
+    private bool _blurNsfw = true;
+
+    private List<UsedPrompt> _prompts = new();
+    private long _totalUses;
+    private int _promptPage = 1;
+
+    private UsedPrompt? _selectedPrompt;
+    private List<ImageView> _matchingMedia = new();
+    private int _mediaPage = 1;
+    private int _mediaTotalPages = 1;
+    private int _mediaTotalCount;
+
+    private int PromptTotalPages => Math.Max(1, (int)Math.Ceiling(_prompts.Count / (double)PromptPageSize));
+    private IEnumerable<UsedPrompt> PagedPrompts => _prompts.Skip((_promptPage - 1) * PromptPageSize).Take(PromptPageSize);
+
+    protected override void OnInitialized()
+    {
+        _blurNsfw = SettingsService.Current.BlurNsfw;
+        L.OnLanguageChanged += HandleLanguageChanged;
+        LoadPrompts();
+
+        // If library is ComfyUI-only (no A1111 prompts), automatically switch to ComfyUI tab when available
+        if (_prompts.Count == 0)
+        {
+            var s = SettingsService.Current;
+            var comfy = DataStore.GetPromptStats(null, DataStore.PromptSourceKind.ComfyNode, false, 0, s.HideNsfw, s.HideDeleted, s.HideUnavailable);
+            if (comfy.Count > 0)
+            {
+                _activeKind = DataStore.PromptSourceKind.ComfyNode;
+                _prompts = comfy;
+                _totalUses = comfy.Sum(p => (long)p.Usage);
+                UiLogger.LogInformation("Auto-selected ComfyUI prompts tab ({Count} unique prompts)", comfy.Count);
+            }
+        }
+    }
+
+    private void SwitchKind(DataStore.PromptSourceKind kind)
+    {
+        if (_activeKind == kind) return;
+        _activeKind = kind;
+        _selectedPrompt = null;
+        _matchingMedia.Clear();
+        _promptPage = 1;
+        LoadPrompts();
+    }
+
+    private void LoadPrompts()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var s = SettingsService.Current;
+            _prompts = DataStore.GetPromptStats(
+                _searchText,
+                _activeKind,
+                _fullText,
+                _distance,
+                s.HideNsfw,
+                s.HideDeleted,
+                s.HideUnavailable);
+            _totalUses = _prompts.Sum(p => (long)p.Usage);
+            _promptPage = 1;
+
+            if (_selectedPrompt != null && _prompts.All(p => p.Prompt != _selectedPrompt.Prompt))
+            {
+                _selectedPrompt = null;
+                _matchingMedia.Clear();
+            }
+
+            sw.Stop();
+            UiLogger.LogInformation("Prompts loaded (kind={Kind}, query='{Query}', fullText={FullText}, dist={Dist}) => {Unique} unique ({Uses} uses) in {ElapsedMs}ms",
+                _activeKind, _searchText, _fullText, _distance, _prompts.Count, _totalUses, sw.ElapsedMilliseconds);
+        }
+        catch (Exception ex)
+        {
+            UiLogger.LogError(ex, "Failed to load prompt stats");
+            Snackbar.Add($"Error loading prompts: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private void SelectPrompt(UsedPrompt row)
+    {
+        _selectedPrompt = row;
+        _mediaPage = 1;
+        LoadMatchingMedia();
+    }
+
+    private void LoadMatchingMedia()
+    {
+        if (_selectedPrompt == null || string.IsNullOrEmpty(_selectedPrompt.Prompt))
+        {
+            _matchingMedia.Clear();
+            _mediaTotalCount = 0;
+            _mediaTotalPages = 1;
+            return;
+        }
+
+        var s = SettingsService.Current;
+        _mediaTotalCount = DataStore.CountImagesByExactPrompt(
+            _selectedPrompt.Prompt, _activeKind, s.HideNsfw, s.HideDeleted, s.HideUnavailable);
+        _mediaTotalPages = Math.Max(1, (int)Math.Ceiling(_mediaTotalCount / (double)MediaPageSize));
+        _mediaPage = Math.Clamp(_mediaPage, 1, _mediaTotalPages);
+
+        _matchingMedia = DataStore.GetImagesByExactPrompt(
+            _selectedPrompt.Prompt,
+            _activeKind,
+            s.HideNsfw,
+            s.HideDeleted,
+            s.HideUnavailable,
+            MediaPageSize,
+            (_mediaPage - 1) * MediaPageSize);
+    }
+
+    private void HandleSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            LoadPrompts();
+        }
+    }
+
+    private void ClearSearch()
+    {
+        _searchText = string.Empty;
+        LoadPrompts();
+    }
+
+    private void OnFullTextChanged(bool val)
+    {
+        _fullText = val;
+        if (!string.IsNullOrWhiteSpace(_searchText))
+        {
+            LoadPrompts();
+        }
+    }
+
+    private void OnDistanceChanged(int val)
+    {
+        _distance = val;
+        if (_fullText && !string.IsNullOrWhiteSpace(_searchText))
+        {
+            LoadPrompts();
+        }
+    }
+
+    private void OnPromptPageChanged(int page)
+    {
+        _promptPage = page;
+    }
+
+    private void OnMediaPageChanged(int page)
+    {
+        _mediaPage = page;
+        LoadMatchingMedia();
+    }
+
+    private void ToggleBlurNsfw()
+    {
+        _blurNsfw = !_blurNsfw;
+        SettingsService.Update(s => s.BlurNsfw = _blurNsfw);
+    }
+
+    private async Task CopyPromptAsync(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        await PlatformBridge.CopyTextAsync(text);
+        Snackbar.Add("Prompt copied.", Severity.Success);
+    }
+
+    private void OpenInGallery(string promptText)
+    {
+        var snippet = promptText.Trim();
+        if (snippet.Length > 200)
+        {
+            snippet = snippet[..200];
+        }
+        var url = $"/?q={Uri.EscapeDataString(snippet)}";
+        Navigation.NavigateTo(url);
+    }
+
+    private async Task OpenPreviewAsync(int index)
+    {
+        var parameters = new DialogParameters<PreviewDialog>
+        {
+            { x => x.Items, _matchingMedia },
+            { x => x.InitialIndex, index },
+            { x => x.OnMutated, EventCallback.Factory.Create(this, StateHasChanged) }
+        };
+
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.ExtraExtraLarge,
+            FullWidth = true,
+            NoHeader = true,
+            CloseOnEscapeKey = false
+        };
+
+        var dialog = await DialogService.ShowAsync<PreviewDialog>("Preview", parameters, options);
+        await dialog.Result;
+        StateHasChanged();
+    }
+
+    private void HandleLanguageChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        L.OnLanguageChanged -= HandleLanguageChanged;
+    }
+}

@@ -1,0 +1,67 @@
+@inject AppShutdownService ShutdownService
+@inject IDialogService DialogService
+@inject IPlatformBridge PlatformBridge
+@inject LocalizationService L
+@implements IDisposable
+
+<MudTooltip Text="@L["Nav.Exit"]">
+    <MudIconButton Icon="@Icons.Material.Filled.PowerSettingsNew"
+                   Color="Color.Error"
+                   Disabled="@(_isShuttingDown || ShutdownService.IsShuttingDown)"
+                   OnClick="ConfirmAndShutdownAsync" />
+</MudTooltip>
+
+@code {
+    private bool _isShuttingDown;
+
+    protected override void OnInitialized()
+    {
+        L.OnLanguageChanged += HandleLanguageChanged;
+    }
+
+    private void HandleLanguageChanged()
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ConfirmAndShutdownAsync()
+    {
+        if (_isShuttingDown || ShutdownService.IsShuttingDown)
+        {
+            return;
+        }
+
+        var message = ShutdownService.IsBusy
+            ? L["Shutdown.ConfirmBusyMessage"]
+            : L["Shutdown.ConfirmMessage"];
+
+        var confirmed = await DialogService.ShowMessageBox(
+            L["Shutdown.Title"],
+            message,
+            yesText: L["Shutdown.ConfirmButton"],
+            cancelText: L["Common.Cancel"]);
+
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        _isShuttingDown = true;
+        StateHasChanged();
+
+        ShutdownService.RequestShutdown(delayMs: 300);
+
+        try
+        {
+            await PlatformBridge.ShowShutdownScreenAsync(L["Shutdown.DoneTitle"], L["Shutdown.DoneMessage"]);
+        }
+        catch
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        L.OnLanguageChanged -= HandleLanguageChanged;
+    }
+}

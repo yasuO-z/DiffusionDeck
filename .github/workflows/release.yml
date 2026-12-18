@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version tag (e.g. v1.0.0 or v0.10)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark as prerelease'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: 'Create as draft release'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.rid }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            script: start.bat
+            is_windows: true
+          - rid: win-arm64
+            script: start.bat
+            is_windows: true
+          - rid: linux-x64
+            script: start.sh
+            is_windows: false
+          - rid: osx-arm64
+            script: start.command
+            is_windows: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve version and package name
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RID: ${{ matrix.rid }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW="$INPUT_VERSION"
+          else
+            RAW="$REF_NAME"
+          fi
+          RAW="${RAW//[[:space:]]/}"
+          if [ -z "$RAW" ]; then
+            echo "Error: version cannot be empty" >&2
+            exit 1
+          fi
+          CLEAN="${RAW#v}"
+          VERSION="v${CLEAN}"
+          PACKAGE_NAME="DiffusionDeck.${VERSION}.${RID}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "clean_version=${CLEAN}" >> "$GITHUB_OUTPUT"
+          echo "package_name=${PACKAGE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish self-contained (${{ matrix.rid }})
+        run: |
+          dotnet publish DiffusionDeck.Web/DiffusionDeck.Web.csproj \
+            -c Release \
+            -r "${{ matrix.rid }}" \
+            --self-contained true \
+            -p:Version="${{ steps.meta.outputs.clean_version }}" \
+            -p:DebugType=none \
+            -p:DebugSymbols=false \
+            -o "dist/${{ steps.meta.outputs.package_name }}/app"
+
+      - name: Assemble package folder
+        shell: bash
+        env:
+          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          SCRIPT_NAME: ${{ matrix.script }}
+          IS_WINDOWS: ${{ matrix.is_windows }}
+        run: |
+          PKG_DIR="dist/${PACKAGE_NAME}"
+          APP_DIR="${PKG_DIR}/app"
+          cp "packaging/${SCRIPT_NAME}" "${PKG_DIR}/${SCRIPT_NAME}"
+          cp LICENSE "${PKG_DIR}/LICENSE"
+          printf '%s\n' "${VERSION}" > "${PKG_DIR}/version.txt"
+
+          if [ "${IS_WINDOWS}" = "true" ]; then
+            python3 -c "from pathlib import Path; p = Path('${PKG_DIR}/${SCRIPT_NAME}'); p.write_bytes(p.read_text(encoding='utf-8').replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8'))"
+          else
+            chmod +x "${APP_DIR}/DiffusionDeck.Web" "${PKG_DIR}/${SCRIPT_NAME}"
+          fi
+
+      - name: Compress package to zip
+        shell: bash
+        env:
+          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
+        run: |
+          (cd dist && zip -r -q "${PACKAGE_NAME}.zip" "${PACKAGE_NAME}")
+
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: dist-${{ matrix.rid }}
+          path: dist/${{ steps.meta.outputs.package_name }}.zip
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v6
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW="$INPUT_VERSION"
+          else
+            RAW="$REF_NAME"
+          fi
+          RAW="${RAW//[[:space:]]/}"
+          CLEAN="${RAW#v}"
+          VERSION="v${CLEAN}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate SHA256 checksums
+        run: |
+          (cd release-assets && sha256sum *.zip > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" release-assets/*.zip release-assets/SHA256SUMS.txt --clobber
+          else
+            FLAGS=(--generate-notes --target "$GITHUB_SHA" --title "DiffusionDeck $VERSION")
+            if [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$INPUT_DRAFT" = "true" ]; then
+              FLAGS+=(--draft)
+            fi
+            if { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PRERELEASE" = "true" ]; } || [[ "$VERSION" == *-* ]]; then
+              FLAGS+=(--prerelease)
+            fi
+            gh release create "$VERSION" release-assets/*.zip release-assets/SHA256SUMS.txt "${FLAGS[@]}"
+          fi

@@ -1,0 +1,900 @@
+@using DiffusionDeck.ComfyUI
+@inject DataStore DataStore
+@inject NodePropertyCache NodePropertyCache
+@inject LocalizationService L
+
+<MudDialog>
+    <TitleContent>
+        <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                <MudIcon Icon="@Icons.Material.Filled.FilterList" Color="Color.Primary" />
+                <MudText Typo="Typo.h6">@L["Filter.Title"]</MudText>
+            </MudStack>
+            <MudButton Size="Size.Small"
+                       Variant="Variant.Text"
+                       Color="Color.Secondary"
+                       StartIcon="@Icons.Material.Filled.RestartAlt"
+                       OnClick="ResetAll">
+                @L["Common.ResetAll"]
+            </MudButton>
+        </MudStack>
+    </TitleContent>
+    <DialogContent>
+        <div style="max-height:70vh; overflow-y:auto; padding-right:4px;">
+            <MudStack Spacing="3">
+                @* Dimensions & Aspect Ratio *@
+                <MudPaper Outlined="true" Class="pa-3">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">@L["Filter.SizeSection"]</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="4">
+                            <MudSelect T="string"
+                                       Label="@L["Filter.SizeMode"]"
+                                       @bind-Value="_sizeMode"
+                                       Variant="Variant.Outlined"
+                                       Margin="Margin.Dense"
+                                       Dense="true">
+                                <MudSelectItem Value="@("")">@L["Common.Any"]</MudSelectItem>
+                                <MudSelectItem Value="@("landscape")">@L["Filter.Landscape"]</MudSelectItem>
+                                <MudSelectItem Value="@("portrait")">@L["Filter.Portrait"]</MudSelectItem>
+                                <MudSelectItem Value="@("square")">@L["Filter.Square"]</MudSelectItem>
+                                <MudSelectItem Value="@("pixels")">@L["Filter.Pixels"]</MudSelectItem>
+                                <MudSelectItem Value="@("ratio")">@L["Filter.Ratio"]</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                        @if (_sizeMode is "pixels" or "ratio")
+                        {
+                            <MudItem xs="6" sm="4">
+                                <MudTextField @bind-Value="_width"
+                                              Label="@(_sizeMode == "ratio" ? "Ratio W (e.g. 16)" : "Width (e.g. 1024, >=1024, 512-1024)")"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense" />
+                            </MudItem>
+                            <MudItem xs="6" sm="4">
+                                <MudTextField @bind-Value="_height"
+                                              Label="@(_sizeMode == "ratio" ? "Ratio H (e.g. 9)" : "Height (e.g. 1024, >=1024, 512-1024)")"
+                                              Variant="Variant.Outlined"
+                                              Margin="Margin.Dense" />
+                            </MudItem>
+                            @if (_sizeMode == "ratio")
+                            {
+                                <MudItem xs="12">
+                                    <MudStack Row="true" Wrap="Wrap.Wrap" Spacing="1" AlignItems="AlignItems.Center">
+                                        <MudText Typo="Typo.caption" Color="Color.Secondary">Presets:</MudText>
+                                        @foreach (var preset in RatioPresets)
+                                        {
+                                            var p = preset;
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => ApplyRatioPreset(p.W, p.H))">
+                                                @p.W:@p.H
+                                            </MudChip>
+                                        }
+                                    </MudStack>
+                                </MudItem>
+                            }
+                        }
+                    </MudGrid>
+                </MudPaper>
+
+                @* Generation Parameters *@
+                <MudPaper Outlined="true" Class="pa-3">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">@L["Filter.GenSection"]</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="4">
+                            <MudTextField @bind-Value="_steps"
+                                          Label="@L["Filter.Steps"]"
+                                          Placeholder="20, >=30, 20-40"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudTextField @bind-Value="_cfgScale"
+                                          Label="@L["Filter.CfgScale"]"
+                                          Placeholder="7, <=7.5, 5-8"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudTextField @bind-Value="_sampler"
+                                          Label="@L["Filter.Sampler"]"
+                                          Placeholder="Euler a, DPM++ 2M"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6">
+                            <MudTextField @bind-Value="_modelName"
+                                          Label="@L["Filter.ModelName"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6">
+                            <MudTextField @bind-Value="_modelHash"
+                                          Label="@L["Filter.ModelHash"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="6" sm="6">
+                            <MudTextField @bind-Value="_seedStart"
+                                          Label="@L["Filter.SeedStart"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="6" sm="6">
+                            <MudTextField @bind-Value="_seedEnd"
+                                          Label="@L["Filter.SeedEnd"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+
+                @* Dates, Media Type & Rating *@
+                <MudPaper Outlined="true" Class="pa-3">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">@L["Filter.DateRatingSection"]</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="6" sm="4">
+                            <MudDatePicker Label="@L["Filter.CreatedFrom"]"
+                                           @bind-Date="_dateStart"
+                                           Variant="Variant.Outlined"
+                                           Margin="Margin.Dense"
+                                           Clearable="true"
+                                           DateFormat="yyyy-MM-dd" />
+                        </MudItem>
+                        <MudItem xs="6" sm="4">
+                            <MudDatePicker Label="@L["Filter.CreatedTo"]"
+                                           @bind-Date="_dateEnd"
+                                           Variant="Variant.Outlined"
+                                           Margin="Margin.Dense"
+                                           Clearable="true"
+                                           DateFormat="yyyy-MM-dd" />
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudSelect T="string"
+                                       Label="@L["Filter.MediaType"]"
+                                       @bind-Value="_mediaType"
+                                       Variant="Variant.Outlined"
+                                       Margin="Margin.Dense"
+                                       Dense="true">
+                                <MudSelectItem Value="@("")">@L["Filter.MediaAll"]</MudSelectItem>
+                                <MudSelectItem Value="@("image")">@L["Filter.MediaImages"]</MudSelectItem>
+                                <MudSelectItem Value="@("video")">@L["Filter.MediaVideos"]</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+
+                        <MudItem xs="12" sm="6">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                                <MudSelect T="string"
+                                           Label="@L["Filter.Rating"]"
+                                           @bind-Value="_ratingMode"
+                                           Variant="Variant.Outlined"
+                                           Margin="Margin.Dense"
+                                           Dense="true"
+                                           Style="max-width:140px;">
+                                    <MudSelectItem Value="@("")">@L["Common.Any"]</MudSelectItem>
+                                    <MudSelectItem Value="@(">=")">&gt;=</MudSelectItem>
+                                    <MudSelectItem Value="@("=")">=</MudSelectItem>
+                                    <MudSelectItem Value="@("<=")">&lt;=</MudSelectItem>
+                                    <MudSelectItem Value="@(">")">&gt;</MudSelectItem>
+                                    <MudSelectItem Value="@("<")">&lt;</MudSelectItem>
+                                    <MudSelectItem Value="@("unrated")">@L["Filter.Unrated"]</MudSelectItem>
+                                </MudSelect>
+                                @if (_ratingMode is ">=" or "=" or "<=" or ">" or "<")
+                                {
+                                    <MudRating @bind-SelectedValue="_ratingValue" MaxValue="5" Size="Size.Small" />
+                                }
+                            </MudStack>
+                        </MudItem>
+
+                        <MudItem xs="12" sm="6">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                                <MudSelect T="string"
+                                           Label="@L["Filter.Aesthetic"]"
+                                           @bind-Value="_aestheticMode"
+                                           Variant="Variant.Outlined"
+                                           Margin="Margin.Dense"
+                                           Dense="true"
+                                           Style="max-width:140px;">
+                                    <MudSelectItem Value="@("")">@L["Common.Any"]</MudSelectItem>
+                                    <MudSelectItem Value="@(">=")">&gt;=</MudSelectItem>
+                                    <MudSelectItem Value="@("<=")">&lt;=</MudSelectItem>
+                                    <MudSelectItem Value="@("=")">=</MudSelectItem>
+                                    <MudSelectItem Value="@("none")">@L["Filter.NoScore"]</MudSelectItem>
+                                </MudSelect>
+                                @if (_aestheticMode is ">=" or "<=" or "=")
+                                {
+                                    <MudNumericField T="double?"
+                                                     @bind-Value="_aestheticScore"
+                                                     Label="Score"
+                                                     Step="0.5"
+                                                     Variant="Variant.Outlined"
+                                                     Margin="Margin.Dense"
+                                                     Style="max-width:110px;" />
+                                }
+                            </MudStack>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+
+                @* Prompt & Path Filters *@
+                <MudPaper Outlined="true" Class="pa-3">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">@L["Filter.PromptSection"]</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="6">
+                            <MudTextField @bind-Value="_prompt"
+                                          Label="@L["Filter.PromptContains"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6">
+                            <MudTextField @bind-Value="_promptEx"
+                                          Label="@L["Filter.PromptExcludes"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6">
+                            <MudTextField @bind-Value="_negativePrompt"
+                                          Label="@L["Filter.NegContains"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6">
+                            <MudTextField @bind-Value="_negativePromptEx"
+                                          Label="@L["Filter.NegExcludes"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                        <MudItem xs="12">
+                            <MudTextField @bind-Value="_path"
+                                          Label="@L["Filter.PathContains"]"
+                                          Variant="Variant.Outlined"
+                                          Margin="Margin.Dense"
+                                          Clearable="true" />
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+
+                @* Flags *@
+                <MudPaper Outlined="true" Class="pa-3">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">@L["Filter.FlagsSection"]</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="6" sm="4">
+                            <MudSelect T="string" Label="@L["Filter.Favorite"]" @bind-Value="_favorite" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                <MudSelectItem Value="@("")">@L["Common.Any"]</MudSelectItem>
+                                <MudSelectItem Value="@("yes")">@L["Filter.FavoritesOnly"]</MudSelectItem>
+                                <MudSelectItem Value="@("no")">@L["Filter.NonFavorites"]</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="6" sm="4">
+                            <MudSelect T="string" Label="NSFW" @bind-Value="_nsfw" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                <MudSelectItem Value="@("")">@L["Common.Any"]</MudSelectItem>
+                                <MudSelectItem Value="@("yes")">@L["Filter.NsfwOnly"]</MudSelectItem>
+                                <MudSelectItem Value="@("no")">@L["Filter.SfwOnly"]</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="6" sm="4">
+                            <MudSelect T="string" Label="@L["Filter.ForDeletion"]" @bind-Value="_forDeletion" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                <MudSelectItem Value="@("")">@L["Common.Any"]</MudSelectItem>
+                                <MudSelectItem Value="@("yes")">@L["Filter.MarkedOnly"]</MudSelectItem>
+                                <MudSelectItem Value="@("no")">@L["Filter.NotMarked"]</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="6" sm="4">
+                            <MudSelect T="string" Label="@L["Filter.InAlbum"]" @bind-Value="_inAlbum" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                <MudSelectItem Value="@("")">@L["Common.Any"]</MudSelectItem>
+                                <MudSelectItem Value="@("yes")">@L["Filter.InAnAlbum"]</MudSelectItem>
+                                <MudSelectItem Value="@("no")">@L["Filter.NotInAlbum"]</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="6" sm="4">
+                            <MudSelect T="string" Label="@L["Filter.Metadata"]" @bind-Value="_noMetadata" Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true">
+                                <MudSelectItem Value="@("")">@L["Common.Any"]</MudSelectItem>
+                                <MudSelectItem Value="@("no")">@L["Filter.HasMetadata"]</MudSelectItem>
+                                <MudSelectItem Value="@("yes")">@L["Filter.NoMetadataOnly"]</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+
+                @* ComfyUI Node Filters *@
+                <MudPaper Outlined="true" Class="pa-3">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-1">
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                            <MudIcon Icon="@Icons.Material.Filled.AccountTree" Size="Size.Small" Color="Color.Secondary" />
+                            <MudText Typo="Typo.subtitle2">@L["Filter.ComfySection"]</MudText>
+                        </MudStack>
+                        <MudButton Size="Size.Small"
+                                   Variant="Variant.Outlined"
+                                   Color="Color.Secondary"
+                                   StartIcon="@Icons.Material.Filled.Add"
+                                   OnClick="AddNodeFilterRow">
+                            @L["Filter.AddNodeRule"]
+                        </MudButton>
+                    </MudStack>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mb-2">
+                        @L["Filter.ComfyHint"]
+                    </MudText>
+
+                    @if (_nodeFilters.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Secondary" Class="py-1">
+                            @L["Filter.NoNodeRules"]
+                        </MudText>
+                    }
+                    else
+                    {
+                        <MudStack Spacing="2">
+                            @for (int i = 0; i < _nodeFilters.Count; i++)
+                            {
+                                var idx = i;
+                                var row = _nodeFilters[idx];
+                                <MudPaper Outlined="true" Class="pa-2" Style="@(row.IsActive ? "" : "opacity:0.55;")">
+                                    <MudGrid Spacing="1" Class="align-center">
+                                        <MudItem xs="12" sm="2">
+                                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="0">
+                                                <MudCheckBox T="bool" @bind-Value="row.IsActive" Dense="true" Color="Color.Secondary" />
+                                                <MudSelect T="NodeOperation"
+                                                           Label="@L["Filter.NodeOp"]"
+                                                           @bind-Value="row.Operation"
+                                                           Variant="Variant.Outlined"
+                                                           Margin="Margin.Dense"
+                                                           Dense="true">
+                                                    @if (idx == 0)
+                                                    {
+                                                        <MudSelectItem Value="NodeOperation.INTERSECT">@L["Filter.NodeOpInclude"]</MudSelectItem>
+                                                        <MudSelectItem Value="NodeOperation.EXCEPT">@L["Filter.NodeOpNot"]</MudSelectItem>
+                                                    }
+                                                    else
+                                                    {
+                                                        <MudSelectItem Value="NodeOperation.INTERSECT">@L["Filter.NodeOpAnd"]</MudSelectItem>
+                                                        <MudSelectItem Value="NodeOperation.UNION">@L["Filter.NodeOpOr"]</MudSelectItem>
+                                                        <MudSelectItem Value="NodeOperation.EXCEPT">@L["Filter.NodeOpNot"]</MudSelectItem>
+                                                    }
+                                                </MudSelect>
+                                            </MudStack>
+                                        </MudItem>
+                                        <MudItem xs="12" sm="3">
+                                            <MudAutocomplete T="string"
+                                                             Label="@L["Filter.NodeName"]"
+                                                             @bind-Value="row.Node"
+                                                             SearchFunc="SearchNodeNamesAsync"
+                                                             CoerceText="true"
+                                                             CoerceValue="true"
+                                                             ResetValueOnEmptyText="true"
+                                                             Clearable="true"
+                                                             Dense="true"
+                                                             Margin="Margin.Dense"
+                                                             Variant="Variant.Outlined"
+                                                             MaxItems="40"
+                                                             Placeholder="KSampler, LoraLoader, *Lora*" />
+                                        </MudItem>
+                                        <MudItem xs="12" sm="2">
+                                            <MudAutocomplete T="string"
+                                                             Label="@L["Filter.NodeProperty"]"
+                                                             @bind-Value="row.Property"
+                                                             SearchFunc="@((q, ct) => SearchNodePropertiesAsync(row.Node, q, ct))"
+                                                             CoerceText="true"
+                                                             CoerceValue="true"
+                                                             ResetValueOnEmptyText="true"
+                                                             Clearable="true"
+                                                             Dense="true"
+                                                             Margin="Margin.Dense"
+                                                             Variant="Variant.Outlined"
+                                                             MaxItems="40"
+                                                             Placeholder="lora_name, steps" />
+                                        </MudItem>
+                                        <MudItem xs="5" sm="2">
+                                            <MudSelect T="NodeComparison"
+                                                       Label="@L["Filter.NodeComparison"]"
+                                                       @bind-Value="row.Comparison"
+                                                       Variant="Variant.Outlined"
+                                                       Margin="Margin.Dense"
+                                                       Dense="true">
+                                                <MudSelectItem Value="NodeComparison.Contains">@L["Filter.CompContains"]</MudSelectItem>
+                                                <MudSelectItem Value="NodeComparison.Equals">@L["Filter.CompEquals"]</MudSelectItem>
+                                                <MudSelectItem Value="NodeComparison.StartsWith">@L["Filter.CompStartsWith"]</MudSelectItem>
+                                                <MudSelectItem Value="NodeComparison.EndsWith">@L["Filter.CompEndsWith"]</MudSelectItem>
+                                            </MudSelect>
+                                        </MudItem>
+                                        <MudItem xs="7" sm="3">
+                                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
+                                                <MudAutocomplete T="string"
+                                                                 Label="@L["Filter.NodeValue"]"
+                                                                 @bind-Value="row.Value"
+                                                                 SearchFunc="@((q, ct) => SearchNodeValuesAsync(row.Node, row.Property, q, ct))"
+                                                                 CoerceText="true"
+                                                                 CoerceValue="true"
+                                                                 ResetValueOnEmptyText="true"
+                                                                 Clearable="true"
+                                                                 Dense="true"
+                                                                 Margin="Margin.Dense"
+                                                                 Variant="Variant.Outlined"
+                                                                 MaxItems="30"
+                                                                 Style="flex:1;" />
+                                                <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline"
+                                                               Size="Size.Small"
+                                                               Color="Color.Error"
+                                                               OnClick="@(() => RemoveNodeFilterRow(idx))" />
+                                            </MudStack>
+                                        </MudItem>
+                                    </MudGrid>
+                                </MudPaper>
+                            }
+                        </MudStack>
+                    }
+                </MudPaper>
+            </MudStack>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">@L["Common.Cancel"]</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Check" OnClick="Apply">
+            @L["Filter.ApplyBtn"]
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public Filter? InitialFilter { get; set; }
+
+    private static readonly (string W, string H)[] RatioPresets =
+    [
+        ("16", "9"), ("9", "16"), ("4", "3"), ("3", "4"), ("3", "2"), ("2", "3"), ("1", "1")
+    ];
+
+    private string _sizeMode = "";
+    private string _width = "";
+    private string _height = "";
+
+    private string _steps = "";
+    private string _cfgScale = "";
+    private string _sampler = "";
+    private string _modelName = "";
+    private string _modelHash = "";
+    private string _seedStart = "";
+    private string _seedEnd = "";
+
+    private DateTime? _dateStart;
+    private DateTime? _dateEnd;
+    private string _mediaType = "";
+    private string _ratingMode = "";
+    private int _ratingValue = 4;
+    private string _aestheticMode = "";
+    private double? _aestheticScore = 6.0;
+
+    private string _prompt = "";
+    private string _promptEx = "";
+    private string _negativePrompt = "";
+    private string _negativePromptEx = "";
+    private string _path = "";
+
+    private string _favorite = "";
+    private string _nsfw = "";
+    private string _forDeletion = "";
+    private string _inAlbum = "";
+    private string _noMetadata = "";
+
+    private sealed class NodeFilterRow
+    {
+        public bool IsActive { get; set; } = true;
+        public NodeOperation Operation { get; set; } = NodeOperation.INTERSECT;
+        public string? Node { get; set; }
+        public string? Property { get; set; }
+        public NodeComparison Comparison { get; set; } = NodeComparison.Contains;
+        public string? Value { get; set; }
+    }
+
+    private List<NodeFilterRow> _nodeFilters = new();
+    private List<string> _allNodeNames = new();
+    private List<string> _allPropertyNames = new();
+    private readonly Dictionary<string, List<string>> _propsByNodeCache = new(StringComparer.OrdinalIgnoreCase);
+
+    protected override void OnInitialized()
+    {
+        LoadNodeSuggestions();
+
+        if (InitialFilter == null) return;
+        var f = InitialFilter;
+
+        if (f.UseSize)
+        {
+            _sizeMode = f.SizeOp ?? "";
+            _width = f.Width ?? "";
+            _height = f.Height ?? "";
+        }
+
+        if (f.UseSteps) _steps = f.Steps ?? "";
+        if (f.UseCFGScale) _cfgScale = f.CFGScale ?? "";
+        if (f.UseSampler) _sampler = f.Sampler ?? "";
+        if (f.UseModelName) _modelName = f.ModelName ?? "";
+        if (f.UseModelHash) _modelHash = f.ModelHash ?? "";
+        if (f.UseSeed)
+        {
+            _seedStart = f.SeedStart ?? "";
+            _seedEnd = f.SeedEnd ?? "";
+        }
+
+        if (f.UseCreationDate)
+        {
+            _dateStart = f.Start;
+            _dateEnd = f.End;
+        }
+
+        if (f.UseTypes && f.Types is { Count: 1 })
+        {
+            _mediaType = f.Types[0] == ImageType.Video ? "video" : "image";
+        }
+
+        if (f.UseRating)
+        {
+            if (f.Unrated)
+            {
+                _ratingMode = "unrated";
+            }
+            else if (!string.IsNullOrEmpty(f.RatingOp))
+            {
+                _ratingMode = f.RatingOp;
+                _ratingValue = f.Rating ?? 4;
+            }
+        }
+
+        if (f.UseAestheticScore)
+        {
+            if (f.NoAestheticScore)
+            {
+                _aestheticMode = "none";
+            }
+            else if (!string.IsNullOrEmpty(f.AestheticScoreOp))
+            {
+                _aestheticMode = f.AestheticScoreOp;
+                _aestheticScore = f.AestheticScore;
+            }
+        }
+
+        if (f.UsePrompt) _prompt = f.Prompt ?? "";
+        if (f.UsePromptEx) _promptEx = f.PromptEx ?? "";
+        if (f.UseNegativePrompt) _negativePrompt = f.NegativePrompt ?? "";
+        if (f.UseNegativePromptEx) _negativePromptEx = f.NegativePromptEx ?? "";
+        if (f.UsePath) _path = f.Path ?? "";
+
+        if (f.UseFavorite) _favorite = f.Favorite ? "yes" : "no";
+        if (f.UseNSFW) _nsfw = f.NSFW ? "yes" : "no";
+        if (f.UseForDeletion) _forDeletion = f.ForDeletion ? "yes" : "no";
+        if (f.UseInAlbum) _inAlbum = f.InAlbum ? "yes" : "no";
+        if (f.UseNoMetadata) _noMetadata = f.NoMetadata ? "yes" : "no";
+
+        if (f.NodeFilters != null)
+        {
+            _nodeFilters = f.NodeFilters.Select(nf => new NodeFilterRow
+            {
+                IsActive = nf.IsActive,
+                Operation = nf.Operation,
+                Node = nf.Node ?? "",
+                Property = nf.Property ?? "",
+                Comparison = nf.Comparison,
+                Value = nf.Value ?? ""
+            }).ToList();
+        }
+    }
+
+    private void LoadNodeSuggestions()
+    {
+        var nodeSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var propSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nodes = new List<string>();
+        var props = new List<string>();
+
+        try
+        {
+            foreach (var n in DataStore.GetDistinctNodeNames(500))
+            {
+                if (nodeSet.Add(n)) nodes.Add(n);
+            }
+            foreach (var p in DataStore.GetDistinctNodeProperties(null, 500))
+            {
+                if (propSet.Add(p)) props.Add(p);
+            }
+        }
+        catch
+        {
+        }
+
+        var staticLookup = NodePropertyCache.GetPropertiesLookup();
+        if (staticLookup != null)
+        {
+            foreach (var kvp in staticLookup.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                if (nodeSet.Add(kvp.Key)) nodes.Add(kvp.Key);
+                if (kvp.Value != null)
+                {
+                    foreach (var p in kvp.Value)
+                    {
+                        if (!string.IsNullOrWhiteSpace(p) && propSet.Add(p)) props.Add(p);
+                    }
+                }
+            }
+        }
+
+        _allNodeNames = nodes;
+        _allPropertyNames = props;
+    }
+
+    private void AddNodeFilterRow()
+    {
+        _nodeFilters.Add(new NodeFilterRow
+        {
+            IsActive = true,
+            Operation = NodeOperation.INTERSECT,
+            Comparison = NodeComparison.Contains
+        });
+    }
+
+    private void RemoveNodeFilterRow(int index)
+    {
+        if (index >= 0 && index < _nodeFilters.Count)
+        {
+            _nodeFilters.RemoveAt(index);
+            if (_nodeFilters.Count > 0 && _nodeFilters[0].Operation == NodeOperation.UNION)
+            {
+                _nodeFilters[0].Operation = NodeOperation.INTERSECT;
+            }
+        }
+    }
+
+    private Task<IEnumerable<string>> SearchNodeNamesAsync(string? value, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return Task.FromResult(_allNodeNames.Take(40));
+        }
+
+        var query = value.Trim();
+        var matches = _allNodeNames
+            .Where(n => n.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .Take(40);
+        return Task.FromResult(matches);
+    }
+
+    private Task<IEnumerable<string>> SearchNodePropertiesAsync(string? nodeName, string? value, CancellationToken ct)
+    {
+        var source = GetPropertiesForNode(nodeName);
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return Task.FromResult(source.Take(40));
+        }
+
+        var query = value.Trim();
+        var matches = source
+            .Where(p => p.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .Take(40);
+        return Task.FromResult(matches);
+    }
+
+    private List<string> GetPropertiesForNode(string? nodeName)
+    {
+        var key = nodeName?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(key))
+        {
+            return _allPropertyNames;
+        }
+
+        if (_propsByNodeCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>();
+
+        try
+        {
+            foreach (var p in DataStore.GetDistinctNodeProperties(key, 300))
+            {
+                if (set.Add(p)) list.Add(p);
+            }
+        }
+        catch
+        {
+        }
+
+        var staticLookup = NodePropertyCache.GetPropertiesLookup();
+        if (staticLookup != null)
+        {
+            foreach (var kvp in staticLookup)
+            {
+                if (kvp.Key.Equals(key, StringComparison.OrdinalIgnoreCase) && kvp.Value != null)
+                {
+                    foreach (var p in kvp.Value)
+                    {
+                        if (!string.IsNullOrWhiteSpace(p) && set.Add(p)) list.Add(p);
+                    }
+                }
+            }
+        }
+
+        if (list.Count == 0)
+        {
+            list = _allPropertyNames;
+        }
+
+        _propsByNodeCache[key] = list;
+        return list;
+    }
+
+    private Task<IEnumerable<string>> SearchNodeValuesAsync(string? nodeName, string? propName, string? value, CancellationToken ct)
+    {
+        try
+        {
+            var results = DataStore.GetDistinctNodePropertyValues(nodeName, propName, value, limit: 30);
+            return Task.FromResult<IEnumerable<string>>(results);
+        }
+        catch
+        {
+            return Task.FromResult<IEnumerable<string>>(Array.Empty<string>());
+        }
+    }
+
+    private void ApplyRatioPreset(string w, string h)
+    {
+        _width = w;
+        _height = h;
+    }
+
+    private void ResetAll()
+    {
+        _sizeMode = "";
+        _width = "";
+        _height = "";
+        _steps = "";
+        _cfgScale = "";
+        _sampler = "";
+        _modelName = "";
+        _modelHash = "";
+        _seedStart = "";
+        _seedEnd = "";
+        _dateStart = null;
+        _dateEnd = null;
+        _mediaType = "";
+        _ratingMode = "";
+        _ratingValue = 4;
+        _aestheticMode = "";
+        _aestheticScore = 6.0;
+        _prompt = "";
+        _promptEx = "";
+        _negativePrompt = "";
+        _negativePromptEx = "";
+        _path = "";
+        _favorite = "";
+        _nsfw = "";
+        _forDeletion = "";
+        _inAlbum = "";
+        _noMetadata = "";
+        _nodeFilters.Clear();
+    }
+
+    private void Apply()
+    {
+        var f = new Filter();
+
+        if (!string.IsNullOrEmpty(_sizeMode))
+        {
+            if (_sizeMode is "landscape" or "portrait" or "square")
+            {
+                f.UseSize = true;
+                f.SizeOp = _sizeMode;
+            }
+            else if (_sizeMode == "pixels" && (!string.IsNullOrWhiteSpace(_width) || !string.IsNullOrWhiteSpace(_height)))
+            {
+                f.UseSize = true;
+                f.SizeOp = "pixels";
+                f.Width = _width.Trim();
+                f.Height = _height.Trim();
+            }
+            else if (_sizeMode == "ratio" && !string.IsNullOrWhiteSpace(_width) && !string.IsNullOrWhiteSpace(_height))
+            {
+                f.UseSize = true;
+                f.SizeOp = "ratio";
+                f.Width = _width.Trim();
+                f.Height = _height.Trim();
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_steps)) { f.UseSteps = true; f.Steps = _steps.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_cfgScale)) { f.UseCFGScale = true; f.CFGScale = _cfgScale.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_sampler)) { f.UseSampler = true; f.Sampler = _sampler.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_modelName)) { f.UseModelName = true; f.ModelName = _modelName.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_modelHash)) { f.UseModelHash = true; f.ModelHash = _modelHash.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_seedStart))
+        {
+            f.UseSeed = true;
+            f.SeedStart = _seedStart.Trim();
+            f.SeedEnd = string.IsNullOrWhiteSpace(_seedEnd) ? null : _seedEnd.Trim();
+        }
+
+        if (_dateStart.HasValue || _dateEnd.HasValue)
+        {
+            f.UseCreationDate = true;
+            f.Start = _dateStart;
+            f.End = _dateEnd;
+        }
+
+        if (_mediaType == "image")
+        {
+            f.UseTypes = true;
+            f.Types = new List<ImageType> { ImageType.Image };
+        }
+        else if (_mediaType == "video")
+        {
+            f.UseTypes = true;
+            f.Types = new List<ImageType> { ImageType.Video };
+        }
+
+        if (_ratingMode == "unrated")
+        {
+            f.UseRating = true;
+            f.Unrated = true;
+        }
+        else if (_ratingMode is ">=" or "=" or "<=" or ">" or "<")
+        {
+            f.UseRating = true;
+            f.RatingOp = _ratingMode;
+            f.Rating = _ratingValue;
+        }
+
+        if (_aestheticMode == "none")
+        {
+            f.UseAestheticScore = true;
+            f.NoAestheticScore = true;
+        }
+        else if (_aestheticMode is ">=" or "<=" or "=" && _aestheticScore.HasValue)
+        {
+            f.UseAestheticScore = true;
+            f.AestheticScoreOp = _aestheticMode;
+            f.AestheticScore = _aestheticScore.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_prompt)) { f.UsePrompt = true; f.Prompt = _prompt.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_promptEx)) { f.UsePromptEx = true; f.PromptEx = _promptEx.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_negativePrompt)) { f.UseNegativePrompt = true; f.NegativePrompt = _negativePrompt.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_negativePromptEx)) { f.UseNegativePromptEx = true; f.NegativePromptEx = _negativePromptEx.Trim(); }
+        if (!string.IsNullOrWhiteSpace(_path)) { f.UsePath = true; f.Path = _path.Trim(); }
+
+        if (_favorite is "yes" or "no") { f.UseFavorite = true; f.Favorite = _favorite == "yes"; }
+        if (_nsfw is "yes" or "no") { f.UseNSFW = true; f.NSFW = _nsfw == "yes"; }
+        if (_forDeletion is "yes" or "no") { f.UseForDeletion = true; f.ForDeletion = _forDeletion == "yes"; }
+        if (_inAlbum is "yes" or "no") { f.UseInAlbum = true; f.InAlbum = _inAlbum == "yes"; }
+        if (_noMetadata is "yes" or "no") { f.UseNoMetadata = true; f.NoMetadata = _noMetadata == "yes"; }
+
+        var validNodeFilters = _nodeFilters
+            .Where(r => !string.IsNullOrWhiteSpace(r.Node) || !string.IsNullOrWhiteSpace(r.Property) || !string.IsNullOrWhiteSpace(r.Value))
+            .Select(r => new NodeFilter
+            {
+                IsActive = r.IsActive,
+                Operation = r.Operation,
+                Node = r.Node?.Trim() ?? string.Empty,
+                Property = r.Property?.Trim() ?? string.Empty,
+                Comparison = r.Comparison,
+                Value = r.Value?.Trim() ?? string.Empty
+            })
+            .ToList();
+
+        if (validNodeFilters.Count > 0)
+        {
+            f.NodeFilters = validNodeFilters;
+        }
+
+        MudDialog.Close(DialogResult.Ok(f));
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}
