@@ -6,13 +6,9 @@ public class SimpleWorkflowParser : IWorkflowParser
 {
     public IReadOnlyCollection<Node> Parse(string workflowId, JsonElement rootElement)
     {
-        var rootProperties = rootElement
-            .EnumerateObject().ToDictionary(n => n.Name, n => n.Value);
-
-
         var nodes = new List<Node>();
 
-        foreach (var element in rootProperties)
+        foreach (var element in rootElement.EnumerateObject())
         {
             if (element.Value.ValueKind != JsonValueKind.Object)
             {
@@ -20,51 +16,45 @@ public class SimpleWorkflowParser : IWorkflowParser
             }
 
             var node = new Node();
-            node.Id = element.Key;
+            node.Id = element.Name;
 
             foreach (var props in element.Value.EnumerateObject())
             {
-                if (props.Name == "inputs" && props.Value.ValueKind == JsonValueKind.Object)
+                if (props.NameEquals("inputs"u8) && props.Value.ValueKind == JsonValueKind.Object)
                 {
-                    node.Inputs = new List<Input>();
+                    var inputs = new List<Input>();
+                    node.Inputs = inputs;
 
                     foreach (var prop2 in props.Value.EnumerateObject())
                     {
-                        var name = prop2.Name;
-
-                        string path = $"[{node.Id}].inputs[\"{prop2.Name}\"]";
-
                         switch (prop2.Value.ValueKind)
                         {
                             case JsonValueKind.Undefined:
-                                break;
                             case JsonValueKind.Object:
-                                break;
                             case JsonValueKind.Array:
+                            case JsonValueKind.Null:
                                 break;
                             case JsonValueKind.String:
                                 if (prop2.Value.GetString() is { } strValue)
                                 {
-                                    node.Inputs.Add(new Input(workflowId, path, name, strValue));
+                                    inputs.Add(new Input(prop2.Name, strValue));
                                 }
                                 break;
                             case JsonValueKind.Number:
-                                node.Inputs.Add(new Input(workflowId, path, name, prop2.Value.GetDouble()));
+                                inputs.Add(new Input(prop2.Name, prop2.Value.GetDouble()));
                                 break;
                             case JsonValueKind.True:
-                                node.Inputs.Add(new Input(workflowId, path, name, prop2.Value.GetBoolean()));
+                                inputs.Add(new Input(prop2.Name, true));
                                 break;
                             case JsonValueKind.False:
-                                node.Inputs.Add(new Input(workflowId, path, name, prop2.Value.GetBoolean()));
-                                break;
-                            case JsonValueKind.Null:
+                                inputs.Add(new Input(prop2.Name, false));
                                 break;
                             default:
                                 throw new ArgumentOutOfRangeException();
                         }
                     }
                 }
-                else if (props.Name == "class_type")
+                else if (props.NameEquals("class_type"u8))
                 {
                     node.Name = props.Value.GetString() ?? string.Empty;
                 }

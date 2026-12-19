@@ -48,7 +48,7 @@ public class AnimatedWebPWorkflowParser : IWorkflowParser
 
                 var inputs = properties.Zip(values)
                     .Where(d => d.Second is not null)
-                    .Select(d => new Input(workflowId, $"[{id}].inputs[\"{d.First}\"]", d.First, d.Second!))
+                    .Select(d => new Input(d.First, d.Second!))
                     .ToList();
 
                 var outputNode = new Node()

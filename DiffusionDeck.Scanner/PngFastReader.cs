@@ -186,31 +186,30 @@ internal static class PngFastReader
                 if (fileParameters == null)
                 {
                     var trimmed = val.AsSpan().TrimStart();
-                    var fullTag = $"parameters: {val}";
                     if (trimmed.StartsWith("{", StringComparison.Ordinal))
                     {
                         if (val.Contains("sui_image_params", StringComparison.Ordinal))
                         {
-                            fileParameters = Metadata.ReadStableSwarmParameters(fullTag);
+                            fileParameters = Metadata.ReadStableSwarmParameters(val);
                             format = Metadata.MetaFormat.SwarmUI;
                         }
                         else
                         {
                             try
                             {
-                                fileParameters = Metadata.ReadRuinedFooocusParameters(fullTag);
+                                fileParameters = Metadata.ReadRuinedFooocusParameters(val);
                                 format = Metadata.MetaFormat.RuinedFooocus;
                             }
                             catch (Exception)
                             {
-                                fileParameters = Metadata.ReadA111Parameters(fullTag);
+                                fileParameters = Metadata.ReadA111Parameters(val);
                                 format = Metadata.MetaFormat.A1111;
                             }
                         }
                     }
                     else
                     {
-                        fileParameters = Metadata.ReadA111Parameters(fullTag);
+                        fileParameters = Metadata.ReadA111Parameters(val);
                         format = Metadata.MetaFormat.A1111;
                     }
                 }
@@ -227,7 +226,7 @@ internal static class PngFastReader
                     else
                     {
                         format = Metadata.MetaFormat.FooocusMRE;
-                        fileParameters = Metadata.ReadFooocusMREParameters($"Comment: {val}");
+                        fileParameters = Metadata.ReadFooocusMREParameters(val);
                     }
                 }
             }
@@ -242,17 +241,17 @@ internal static class PngFastReader
             else if (string.Equals(key, "Dream", StringComparison.Ordinal))
             {
                 format = Metadata.MetaFormat.InvokeAI;
-                fileParameters = Metadata.ReadInvokeAIParameters(file, $"Dream: {val}");
+                fileParameters = Metadata.ReadInvokeAIParameters(file, val);
             }
             else if (string.Equals(key, "sd-metadata", StringComparison.Ordinal))
             {
                 format = Metadata.MetaFormat.InvokeAINew;
-                fileParameters = Metadata.ReadInvokeAIParametersNew(file, $"sd-metadata: {val}");
+                fileParameters = Metadata.ReadInvokeAIParametersNew(file, val);
             }
             else if (string.Equals(key, "invokeai_metadata", StringComparison.Ordinal))
             {
                 format = Metadata.MetaFormat.InvokeAI2;
-                fileParameters = Metadata.ReadInvokeAIParameters2(file, $"invokeai_metadata: {val}");
+                fileParameters = Metadata.ReadInvokeAIParameters2(file, val);
             }
             else if (string.Equals(key, "prompt", StringComparison.Ordinal))
             {

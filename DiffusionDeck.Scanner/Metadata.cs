@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -11,6 +12,7 @@ using System.Text;
 using DiffusionDeck.ComfyUI;
 using SkiaSharp;
 using MetadataExtractor;
+using MetadataExtractor.Formats.Exif;
 using MetadataExtractor.Formats.Jpeg;
 using MetadataExtractor.Formats.Png;
 using MetadataExtractor.Formats.WebP;
@@ -57,6 +59,25 @@ public class Metadata
         MP4,
         WebM,
         Other = -1,
+    }
+
+    private static readonly IJpegSegmentMetadataReader[] JpegExifReaders = [new ExifReader()];
+
+    private static readonly string[] FfprobeTagPriority = ["prompt", "comment", "description", "parameters", "workflow"];
+    private static readonly HashSet<string> FfprobeIgnoredTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "major_brand", "minor_version", "compatible_brands", "encoder",
+        "creation_time", "language", "handler_name", "vendor_id", "title"
+    };
+
+    private static bool IsVideoExtension(ReadOnlySpan<char> path)
+    {
+        var ext = Path.GetExtension(path);
+        return ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
+               || ext.Equals(".webm", StringComparison.OrdinalIgnoreCase)
+               || ext.Equals(".mov", StringComparison.OrdinalIgnoreCase)
+               || ext.Equals(".mkv", StringComparison.OrdinalIgnoreCase)
+               || ext.Equals(".m4v", StringComparison.OrdinalIgnoreCase);
     }
 
     private static ReadOnlySpan<byte> PNGMagic => [0x89, 0x50, 0x4E, 0x47];
@@ -156,8 +177,7 @@ public class Metadata
             }
             fileParameters.Path = file;
 
-            var lowerExt = Path.GetExtension(file).ToLowerInvariant();
-            if (lowerExt is ".mp4" or ".webm" or ".mov" or ".mkv" or ".m4v")
+            if (IsVideoExtension(file.AsSpan()))
             {
                 fileParameters.Type = ImageType.Video;
             }
@@ -180,10 +200,8 @@ public class Metadata
 
         FileParameters? fileParameters = null;
 
-        var ext = Path.GetExtension(file).ToLowerInvariant();
-
         long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
-        using var fileStream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536);
+        using var fileStream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096);
         long streamLength = fileStream.Length;
         if (timing != null)
         {
@@ -196,12 +214,15 @@ public class Metadata
 
         if (fileType == FileType.Other)
         {
-            var lowerExt = Path.GetExtension(file).ToLowerInvariant();
-            if (lowerExt is ".mp4" or ".mov" or ".m4v")
+            var extSpan = Path.GetExtension(file.AsSpan());
+            if (extSpan.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
+                || extSpan.Equals(".mov", StringComparison.OrdinalIgnoreCase)
+                || extSpan.Equals(".m4v", StringComparison.OrdinalIgnoreCase))
             {
                 fileType = FileType.MP4;
             }
-            else if (lowerExt is ".webm" or ".mkv")
+            else if (extSpan.Equals(".webm", StringComparison.OrdinalIgnoreCase)
+                     || extSpan.Equals(".mkv", StringComparison.OrdinalIgnoreCase))
             {
                 fileType = FileType.WebM;
             }
@@ -385,7 +406,7 @@ public class Metadata
                     var format = MetaFormat.Unknown;
 
                     long tContainer = timing != null ? Stopwatch.GetTimestamp() : 0;
-                    IEnumerable<Directory> directories = JpegMetadataReader.ReadMetadata(fileStream);
+                    IEnumerable<Directory> directories = JpegMetadataReader.ReadMetadata(fileStream, JpegExifReaders);
                     long tTagStart = timing != null ? Stopwatch.GetTimestamp() : 0;
                     if (timing != null) timing.ContainerReadTicks += tTagStart - tContainer;
                     long comfyBefore = timing?.ComfyParseTicks ?? 0;
@@ -527,20 +548,21 @@ public class Metadata
                                                 try
                                                 {
                                                     // Check if it is JSON format
-                                                    var trimmedMake = makeDesc.Trim();
+                                                    var trimmedMake = makeDesc.AsSpan().Trim();
                                                     if (trimmedMake.StartsWith("workflow:", StringComparison.Ordinal))
                                                     {
-                                                        var makeData = trimmedMake.Substring("workflow:".Length).TrimStart();
-                                                        if (makeData.StartsWith("{", StringComparison.Ordinal))
+                                                        var makeDataSpan = trimmedMake.Slice("workflow:".Length).TrimStart();
+                                                        if (makeDataSpan.StartsWith("{", StringComparison.Ordinal))
                                                         {
                                                             long tComfy = timing != null ? Stopwatch.GetTimestamp() : 0;
+                                                            var makeData = makeDataSpan.Length == makeDesc.Length ? makeDesc : makeDataSpan.ToString();
                                                             fileParameters ??= new FileParameters();
                                                             fileParameters.Workflow = makeData;
 
-                                                            var root = JsonDocument.Parse(makeData);
+                                                            using var root = JsonDocument.Parse(makeData);
                                                             fileParameters.WorkflowId = GetHashCode(root.RootElement).ToString("X");
 
-                                                            var pnodes = parser.Parse(fileParameters.WorkflowId, fileParameters.Workflow);
+                                                            var pnodes = parser.Parse(fileParameters.WorkflowId, root.RootElement);
                                                             fileParameters.Nodes = pnodes;
                                                             if (timing != null)
                                                             {
@@ -565,12 +587,13 @@ public class Metadata
                                                 try
                                                 {
                                                     // Check if it is JSON format
-                                                    var trimmedModel = modelDesc.Trim();
+                                                    var trimmedModel = modelDesc.AsSpan().Trim();
                                                     if (trimmedModel.StartsWith("prompt:", StringComparison.Ordinal))
                                                     {
-                                                        var modelData = trimmedModel.Substring("prompt:".Length).TrimStart();
-                                                        if (modelData.StartsWith("{", StringComparison.Ordinal))
+                                                        var modelDataSpan = trimmedModel.Slice("prompt:".Length).TrimStart();
+                                                        if (modelDataSpan.StartsWith("{", StringComparison.Ordinal))
                                                         {
+                                                            var modelData = modelDataSpan.Length == modelDesc.Length ? modelDesc : modelDataSpan.ToString();
                                                             var tempParameters = ReadComfyUIParameters(modelData, parser, true, timing);
 
                                                             if (fileParameters == null)
@@ -656,7 +679,7 @@ public class Metadata
             try
             {
                 // Check if there is a .TXT metadata file (Automatic1111)
-                var parameterFile = file.Replace(ext, ".txt", StringComparison.InvariantCultureIgnoreCase);
+                var parameterFile = Path.ChangeExtension(file, ".txt");
 
                 if (File.Exists(parameterFile))
                 {
@@ -669,8 +692,18 @@ public class Metadata
                     if (!string.IsNullOrEmpty(currPath))
                     {
                         var textFiles = GetDirectoryTextFileCache(currPath);
+                        var paramName = Path.GetFileNameWithoutExtension(parameterFile.AsSpan());
 
-                        var matchingFile = textFiles.FirstOrDefault(t => Path.GetFileNameWithoutExtension(parameterFile).StartsWith(Path.GetFileNameWithoutExtension(t)));
+                        string? matchingFile = null;
+                        for (int i = 0; i < textFiles.Count; i++)
+                        {
+                            var candidate = textFiles[i];
+                            if (paramName.StartsWith(Path.GetFileNameWithoutExtension(candidate.AsSpan()), StringComparison.Ordinal))
+                            {
+                                matchingFile = candidate;
+                                break;
+                            }
+                        }
 
                         if (matchingFile != null)
                         {
@@ -693,104 +726,115 @@ public class Metadata
         }
 
         byte[]? fullPngBytes = null;
-
-        // Try to read from Stealth Alpha channel if PNG
-        if (fileParameters == null && fileType == FileType.PNG)
+        int fullPngLength = 0;
+        try
         {
-            if (streamLength > 0 && streamLength <= 256 * 1024 * 1024)
+            // Try to read from Stealth Alpha channel if PNG
+            if (fileParameters == null && fileType == FileType.PNG)
             {
-                long tReadPng = timing != null ? Stopwatch.GetTimestamp() : 0;
-                fullPngBytes = GC.AllocateUninitializedArray<byte>((int)streamLength);
-                fileStream.Seek(0, SeekOrigin.Begin);
-                fileStream.ReadExactly(fullPngBytes);
-                if (timing != null) timing.FileReadAndHashTicks += Stopwatch.GetTimestamp() - tReadPng;
+                if (streamLength > 0 && streamLength <= 256 * 1024 * 1024)
+                {
+                    long tReadPng = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    fullPngLength = (int)streamLength;
+                    fullPngBytes = ArrayPool<byte>.Shared.Rent(fullPngLength);
+                    fileStream.Seek(0, SeekOrigin.Begin);
+                    fileStream.ReadExactly(fullPngBytes, 0, fullPngLength);
+                    if (timing != null) timing.FileReadAndHashTicks += Stopwatch.GetTimestamp() - tReadPng;
 
-                long tStealth = timing != null ? Stopwatch.GetTimestamp() : 0;
-                if (timing != null) timing.StealthPngInvoked = true;
-                using var stealthMs = new MemoryStream(fullPngBytes, writable: false);
-                var metadata = StealthPng.Read(stealthMs);
-                if (!string.IsNullOrWhiteSpace(metadata))
-                {
-                    fileParameters = ReadA111Parameters(metadata);
+                    long tStealth = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    if (timing != null) timing.StealthPngInvoked = true;
+                    using var stealthMs = new MemoryStream(fullPngBytes, 0, fullPngLength, writable: false);
+                    var metadata = StealthPng.Read(stealthMs);
+                    if (!string.IsNullOrWhiteSpace(metadata))
+                    {
+                        fileParameters = ReadA111Parameters(metadata);
+                    }
+                    if (timing != null)
+                    {
+                        timing.StealthPngTicks += Stopwatch.GetTimestamp() - tStealth;
+                        if (fileParameters != null) timing.DetectedFormat = "StealthPng";
+                    }
                 }
-                if (timing != null)
+                else
                 {
-                    timing.StealthPngTicks += Stopwatch.GetTimestamp() - tStealth;
-                    if (fileParameters != null) timing.DetectedFormat = "StealthPng";
+                    long tStealth = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    if (timing != null) timing.StealthPngInvoked = true;
+                    fileStream.Seek(0, SeekOrigin.Begin);
+                    var metadata = StealthPng.Read(fileStream);
+                    if (!string.IsNullOrWhiteSpace(metadata))
+                    {
+                        fileParameters = ReadA111Parameters(metadata);
+                    }
+                    if (timing != null)
+                    {
+                        timing.StealthPngTicks += Stopwatch.GetTimestamp() - tStealth;
+                        if (fileParameters != null) timing.DetectedFormat = "StealthPng";
+                    }
                 }
             }
-            else
-            {
-                long tStealth = timing != null ? Stopwatch.GetTimestamp() : 0;
-                if (timing != null) timing.StealthPngInvoked = true;
-                fileStream.Seek(0, SeekOrigin.Begin);
-                var metadata = StealthPng.Read(fileStream);
-                if (!string.IsNullOrWhiteSpace(metadata))
-                {
-                    fileParameters = ReadA111Parameters(metadata);
-                }
-                if (timing != null)
-                {
-                    timing.StealthPngTicks += Stopwatch.GetTimestamp() - tStealth;
-                    if (fileParameters != null) timing.DetectedFormat = "StealthPng";
-                }
-            }
-        }
 
-        if (fileParameters == null)
-        {
-            fileParameters = new FileParameters();
-            fileParameters.NoMetadata = true;
+            if (fileParameters == null)
+            {
+                fileParameters = new FileParameters();
+                fileParameters.NoMetadata = true;
 
-            long tHash = timing != null ? Stopwatch.GetTimestamp() : 0;
-            if (fullPngBytes != null)
-            {
-                fileParameters.Hash = Hashing.CalculateXxHash128(fullPngBytes);
-            }
-            else
-            {
-                fileStream.Seek(0, SeekOrigin.Begin);
-                fileParameters.Hash = Hashing.CalculateXxHash128(fileStream);
-            }
-            if (timing != null) timing.FileReadAndHashTicks += Stopwatch.GetTimestamp() - tHash;
-        }
-
-        if (headerWidth > 0 && headerHeight > 0)
-        {
-            fileParameters.Width = headerWidth;
-            fileParameters.Height = headerHeight;
-        }
-        else
-        {
-            if (imageType == ImageType.Image)
-            {
-                long tImgSize = timing != null ? Stopwatch.GetTimestamp() : 0;
-                if (timing != null) timing.ImageSizeInvoked = true;
-                int width, height;
+                long tHash = timing != null ? Stopwatch.GetTimestamp() : 0;
                 if (fullPngBytes != null)
                 {
-                    using var sizeMs = new MemoryStream(fullPngBytes, writable: false);
-                    (width, height) = GetImageSize(sizeMs);
+                    fileParameters.Hash = Hashing.CalculateXxHash128(fullPngBytes.AsSpan(0, fullPngLength));
                 }
                 else
                 {
                     fileStream.Seek(0, SeekOrigin.Begin);
-                    (width, height) = GetImageSize(fileStream);
+                    fileParameters.Hash = Hashing.CalculateXxHash128(fileStream);
                 }
-                if (timing != null)
-                {
-                    timing.ImageSizeTicks += Stopwatch.GetTimestamp() - tImgSize;
-                }
+                if (timing != null) timing.FileReadAndHashTicks += Stopwatch.GetTimestamp() - tHash;
+            }
 
-                fileParameters.Width = width;
-                fileParameters.Height = height;
+            if (headerWidth > 0 && headerHeight > 0)
+            {
+                fileParameters.Width = headerWidth;
+                fileParameters.Height = headerHeight;
+            }
+            else
+            {
+                if (imageType == ImageType.Image)
+                {
+                    long tImgSize = timing != null ? Stopwatch.GetTimestamp() : 0;
+                    if (timing != null) timing.ImageSizeInvoked = true;
+                    int width, height;
+                    if (fullPngBytes != null)
+                    {
+                        using var sizeMs = new MemoryStream(fullPngBytes, 0, fullPngLength, writable: false);
+                        (width, height) = GetImageSize(sizeMs);
+                    }
+                    else
+                    {
+                        fileStream.Seek(0, SeekOrigin.Begin);
+                        (width, height) = GetImageSize(fileStream);
+                    }
+                    if (timing != null)
+                    {
+                        timing.ImageSizeTicks += Stopwatch.GetTimestamp() - tImgSize;
+                    }
+
+                    fileParameters.Width = width;
+                    fileParameters.Height = height;
+                }
+            }
+
+            fileParameters.Type = imageType;
+            fileParameters.FileSize = streamLength;
+
+            return fileParameters;
+        }
+        finally
+        {
+            if (fullPngBytes != null)
+            {
+                ArrayPool<byte>.Shared.Return(fullPngBytes);
             }
         }
-
-        fileParameters.Type = imageType;
-        fileParameters.FileSize = streamLength;
-
-        return fileParameters;
     }
 
 
@@ -817,16 +861,17 @@ public class Metadata
 
     private static FileParameters? ParseVideoMetadataText(string rawText, ComfyUIParser parser, MetadataReadTiming? timing = null)
     {
-        var trimmed = rawText.Trim();
-        if (string.IsNullOrEmpty(trimmed)) return null;
+        var trimmedSpan = rawText.AsSpan().Trim();
+        if (trimmedSpan.IsEmpty) return null;
+        var trimmed = trimmedSpan.Length == rawText.Length ? rawText : trimmedSpan.ToString();
 
-        if (trimmed.StartsWith("{"))
+        if (trimmedSpan[0] == '{')
         {
-            if (trimmed.Contains("sui_image_params", StringComparison.Ordinal))
+            if (trimmedSpan.Contains("sui_image_params", StringComparison.Ordinal))
             {
                 try
                 {
-                    return ReadStableSwarmParameters($"parameters: {trimmed}");
+                    return ReadStableSwarmParameters(trimmed);
                 }
                 catch { }
             }
@@ -838,22 +883,23 @@ public class Metadata
             }
         }
 
-        if (trimmed.StartsWith("parameters:", StringComparison.OrdinalIgnoreCase))
+        if (trimmedSpan.StartsWith("parameters:", StringComparison.OrdinalIgnoreCase))
         {
             return ReadA111Parameters(trimmed);
         }
 
-        if (trimmed.StartsWith("prompt:", StringComparison.OrdinalIgnoreCase))
+        if (trimmedSpan.StartsWith("prompt:", StringComparison.OrdinalIgnoreCase))
         {
-            var payload = trimmed.Substring("prompt:".Length).Trim();
-            if (payload.StartsWith("{"))
+            var payloadSpan = trimmedSpan.Slice("prompt:".Length).Trim();
+            if (payloadSpan.StartsWith("{", StringComparison.Ordinal))
             {
+                var payload = payloadSpan.ToString();
                 return ReadComfyUIParameters(payload, parser, true, timing);
             }
         }
 
-        if (trimmed.Contains("Steps:", StringComparison.OrdinalIgnoreCase)
-            || trimmed.Contains("Negative prompt:", StringComparison.OrdinalIgnoreCase)
+        if (trimmedSpan.Contains("Steps:", StringComparison.OrdinalIgnoreCase)
+            || trimmedSpan.Contains("Negative prompt:", StringComparison.OrdinalIgnoreCase)
             || IsStableDiffusion(trimmed))
         {
             return DetectAndReadMetaType(trimmed);
@@ -965,7 +1011,7 @@ public class Metadata
             if (HasExtractedMetadata(fileParameters)) return;
 
             // Priority order: prompt -> comment -> description -> parameters -> workflow
-            foreach (var key in new[] { "prompt", "comment", "description", "parameters", "workflow" })
+            foreach (var key in FfprobeTagPriority)
             {
                 if (tags.TryGetValue(key, out var raw) && !string.IsNullOrWhiteSpace(raw))
                 {
@@ -988,22 +1034,20 @@ public class Metadata
             // Fallback: if any non-standard tag contains JSON or meaningful metadata, expose it
             if (!HasExtractedMetadata(fileParameters))
             {
-                var ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                StringBuilder? extraSb = null;
+                foreach (var kv in tags)
                 {
-                    "major_brand", "minor_version", "compatible_brands", "encoder",
-                    "creation_time", "language", "handler_name", "vendor_id", "title"
-                };
+                    if (FfprobeIgnoredTags.Contains(kv.Key)) continue;
+                    extraSb ??= new StringBuilder();
+                    if (extraSb.Length > 0) extraSb.Append(Environment.NewLine);
+                    extraSb.Append(kv.Key).Append(": ").Append(kv.Value);
+                }
 
-                var extraLines = tags
-                    .Where(kv => !ignored.Contains(kv.Key))
-                    .Select(kv => $"{kv.Key}: {kv.Value}")
-                    .ToList();
-
-                if (extraLines.Count > 0)
+                if (extraSb is { Length: > 0 })
                 {
                     fileParameters = new FileParameters
                     {
-                        OtherParameters = string.Join(Environment.NewLine, extraLines)
+                        OtherParameters = extraSb.ToString()
                     };
                 }
             }
@@ -1041,46 +1085,49 @@ public class Metadata
 
     internal static FileParameters ReadInvokeAIParameters(string file, string description)
     {
-        var command = description.Substring("Dream: ".Length);
+        var command = description.StartsWith("Dream: ", StringComparison.Ordinal)
+            ? description.Substring("Dream: ".Length)
+            : description;
 
         var fp = new FileParameters();
 
         fp.WorkflowId = command.GetHashCode().ToString("X");
         fp.Workflow = command;
 
-        var start = command.IndexOf("\"");
-        var end = command.IndexOf("\"", start + 1);
-        fp.Prompt = command.Substring(start + 1, end - start - 1);
-        var others = command.Substring(end + 1);
-        var args = others.Split(new char[] { ' ' });
-        for (var index = 0; index < args.Length; index++)
+        var cmdSpan = command.AsSpan();
+        var start = cmdSpan.IndexOf('"');
+        var end = cmdSpan.Slice(start + 1).IndexOf('"') + start + 1;
+        fp.Prompt = cmdSpan.Slice(start + 1, end - start - 1).ToString();
+
+        var others = cmdSpan.Slice(end + 1);
+        while (!others.IsEmpty)
         {
-            var arg = args[index];
+            if (!TryNextSpaceToken(ref others, out var arg)) break;
             switch (arg)
             {
                 case "-s":
-                    fp.Steps = int.Parse(args[index + 1], CultureInfo.InvariantCulture);
-                    index++;
+                    if (TryNextSpaceToken(ref others, out var stepsVal))
+                        fp.Steps = int.Parse(stepsVal, CultureInfo.InvariantCulture);
                     break;
                 case "-S":
-                    fp.Seed = long.Parse(args[index + 1], CultureInfo.InvariantCulture);
-                    index++;
+                    if (TryNextSpaceToken(ref others, out var seedVal))
+                        fp.Seed = long.Parse(seedVal, CultureInfo.InvariantCulture);
                     break;
                 case "-W":
-                    fp.Width = int.Parse(args[index + 1], CultureInfo.InvariantCulture);
-                    index++;
+                    if (TryNextSpaceToken(ref others, out var widthVal))
+                        fp.Width = int.Parse(widthVal, CultureInfo.InvariantCulture);
                     break;
                 case "-H":
-                    fp.Height = int.Parse(args[index + 1], CultureInfo.InvariantCulture);
-                    index++;
+                    if (TryNextSpaceToken(ref others, out var heightVal))
+                        fp.Height = int.Parse(heightVal, CultureInfo.InvariantCulture);
                     break;
                 case "-C":
-                    fp.CFGScale = decimal.Parse(args[index + 1], CultureInfo.InvariantCulture);
-                    index++;
+                    if (TryNextSpaceToken(ref others, out var cfgVal))
+                        fp.CFGScale = decimal.Parse(cfgVal, CultureInfo.InvariantCulture);
                     break;
                 case "-A":
-                    fp.Sampler = args[index + 1];
-                    index++;
+                    if (TryNextSpaceToken(ref others, out var samplerVal))
+                        fp.Sampler = samplerVal.ToString();
                     break;
             }
         }
@@ -1088,6 +1135,31 @@ public class Metadata
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Size: {fp.Width}x{fp.Height}";
 
         return fp;
+    }
+
+    private static bool TryNextSpaceToken(ref ReadOnlySpan<char> remaining, out ReadOnlySpan<char> token)
+    {
+        while (!remaining.IsEmpty && remaining[0] == ' ')
+        {
+            remaining = remaining.Slice(1);
+        }
+        if (remaining.IsEmpty)
+        {
+            token = default;
+            return false;
+        }
+        int idx = remaining.IndexOf(' ');
+        if (idx < 0)
+        {
+            token = remaining;
+            remaining = default;
+        }
+        else
+        {
+            token = remaining.Slice(0, idx);
+            remaining = remaining.Slice(idx + 1);
+        }
+        return true;
     }
 
 
@@ -1263,39 +1335,23 @@ public class Metadata
 
         try
         {
-            if (!isProperJson)
+            var json = isProperJson
+                ? description
+                : description.Substring("prompt: ".Length);
+
+            // fix for errant nodes
+            if (json.Contains("NaN", StringComparison.Ordinal))
             {
-                var json = description.Substring("prompt: ".Length);
-
-                // fix for errant nodes
-                if (json.Contains("NaN", StringComparison.Ordinal))
-                {
-                    json = json.Replace("NaN", "null", StringComparison.Ordinal);
-                }
-
-                fp.Workflow = json;
-
-                var root = JsonDocument.Parse(json);
-                fp.WorkflowId = GetHashCode(root.RootElement).ToString("X");
-
-                var pnodes = parser.Parse(fp.WorkflowId, fp.Workflow);
-
-                fp.Nodes = pnodes;
+                json = json.Replace("NaN", "null", StringComparison.Ordinal);
             }
-            else
-            {
-                var json = description.Contains("NaN", StringComparison.Ordinal)
-                    ? description.Replace("NaN", "null", StringComparison.Ordinal)
-                    : description;
-                fp.Workflow = json;
 
-                var root = JsonDocument.Parse(json);
-                fp.WorkflowId = GetHashCode(root.RootElement).ToString("X");
+            fp.Workflow = json;
 
-                var pnodes = parser.Parse(fp.WorkflowId, fp.Workflow);
+            using var root = JsonDocument.Parse(json);
+            fp.WorkflowId = GetHashCode(root.RootElement).ToString("X");
 
-                fp.Nodes = pnodes;
-            }
+            var pnodes = parser.Parse(fp.WorkflowId, root.RootElement);
+            fp.Nodes = pnodes;
 
             if (timing != null)
             {
@@ -1320,13 +1376,15 @@ public class Metadata
 
     internal static FileParameters ReadInvokeAIParametersNew(string file, string description)
     {
-        var json = description.Substring("sd-metadata: ".Length);
+        var json = description.StartsWith("sd-metadata: ", StringComparison.Ordinal)
+            ? description.Substring("sd-metadata: ".Length)
+            : description;
 
         var fp = new FileParameters();
         fp.WorkflowId = json.GetHashCode().ToString("X");
         fp.Workflow = json;
 
-        var root = JsonDocument.Parse(json);
+        using var root = JsonDocument.Parse(json);
         var image = root.RootElement.GetProperty("image");
         var prompt = image.GetProperty("prompt");
         if (prompt.ValueKind == JsonValueKind.Array)
@@ -1357,13 +1415,15 @@ public class Metadata
 
     internal static FileParameters ReadInvokeAIParameters2(string file, string description)
     {
-        var json = description.Substring("invokeai_metadata: ".Length);
+        var json = description.StartsWith("invokeai_metadata: ", StringComparison.Ordinal)
+            ? description.Substring("invokeai_metadata: ".Length)
+            : description;
 
         var fp = new FileParameters();
         fp.WorkflowId = json.GetHashCode().ToString("X");
         fp.Workflow = json;
 
-        var root = JsonDocument.Parse(json);
+        using var root = JsonDocument.Parse(json);
         var image = root.RootElement;
 
         fp.Prompt = image.GetProperty("positive_prompt").GetString();
@@ -1416,7 +1476,7 @@ public class Metadata
 
         if (descriptionValue != null)
         {
-            workflowBuilder.AppendLine($"Description: {descriptionValue}");
+            workflowBuilder.Append("Description: ").AppendLine(descriptionValue);
             fileParameters.Prompt = descriptionValue.TrimStart();
         }
 
@@ -1425,43 +1485,63 @@ public class Metadata
             var match = NovelAiHashRegex.Match(sourceValue);
             if (match.Success)
             {
-                workflowBuilder.AppendLine($"Source: {sourceValue}");
+                workflowBuilder.Append("Source: ").AppendLine(sourceValue);
                 fileParameters.ModelHash = match.Groups[0].Value;
             }
         }
 
-        var propList = new List<string>();
+        var otherBuilder = new StringBuilder();
 
         if (commentValue != null)
         {
-            workflowBuilder.AppendLine($"Comment: {commentValue}");
+            workflowBuilder.Append("Comment: ").AppendLine(commentValue);
 
-            var json = JsonDocument.Parse(commentValue.TrimStart());
+            using var json = JsonDocument.Parse(commentValue.AsMemory().TrimStart());
+            var rootEl = json.RootElement;
 
-            fileParameters.Steps = json.RootElement.GetProperty("steps").GetInt32();
-            fileParameters.Sampler = json.RootElement.GetProperty("sampler").GetString();
-            fileParameters.Seed = json.RootElement.GetProperty("seed").GetInt64();
-            fileParameters.CFGScale = json.RootElement.GetProperty("scale").GetDecimal();
+            fileParameters.Steps = rootEl.GetProperty("steps").GetInt32();
+            fileParameters.Sampler = rootEl.GetProperty("sampler").GetString();
+            fileParameters.Seed = rootEl.GetProperty("seed").GetInt64();
+            fileParameters.CFGScale = rootEl.GetProperty("scale").GetDecimal();
 
-            foreach (var property in json.RootElement.EnumerateObject())
+            foreach (var property in rootEl.EnumerateObject())
             {
-                if (property.Name != "uc" && property.Name != "prompt")
+                if (!property.NameEquals("uc"u8) && !property.NameEquals("prompt"u8))
                 {
-                    propList.Add($"{property.Name}: {property.Value.ToString()}");
+                    if (otherBuilder.Length > 0) otherBuilder.Append(", ");
+                    otherBuilder.Append(property.Name).Append(": ");
+                    AppendJsonElementValue(otherBuilder, property.Value);
                 }
             }
 
-            fileParameters.NegativePrompt = json.RootElement.GetProperty("uc").GetString();
+            fileParameters.NegativePrompt = rootEl.GetProperty("uc").GetString();
         }
 
-        propList.Add($"model hash: {fileParameters.ModelHash}");
-        fileParameters.OtherParameters = string.Join(", ", propList);
+        if (otherBuilder.Length > 0) otherBuilder.Append(", ");
+        otherBuilder.Append("model hash: ").Append(fileParameters.ModelHash);
+        fileParameters.OtherParameters = otherBuilder.ToString();
 
         var workflow = workflowBuilder.ToString();
         fileParameters.WorkflowId = workflow.GetHashCode().ToString("X");
         fileParameters.Workflow = workflow;
 
         return fileParameters;
+    }
+
+    private static void AppendJsonElementValue(StringBuilder sb, JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            sb.Append(element.GetString());
+        }
+        else if (element.ValueKind == JsonValueKind.Null)
+        {
+            // JsonElement.ToString() returns empty string for Null
+        }
+        else
+        {
+            sb.Append(element.GetRawText());
+        }
     }
 
     private static FileParameters ReadNovelAIParameters(string file, IEnumerable<Directory> directories)
@@ -1488,37 +1568,36 @@ public class Metadata
             }
         }
 
-        var propList = new List<string>();
-
+        var otherBuilder = new StringBuilder();
 
         if (TryFindTagWithPrefix(directories, "PNG-tEXt", "Textual Data", "Comment:", out var commentTag, out var commentValue))
         {
             workflowBuilder.AppendLine(commentTag);
 
-            var json = JsonDocument.Parse(commentValue.TrimStart());
+            using var json = JsonDocument.Parse(commentValue.AsMemory().TrimStart());
+            var rootEl = json.RootElement;
 
-            fileParameters.Steps = json.RootElement.GetProperty("steps").GetInt32();
-            fileParameters.Sampler = json.RootElement.GetProperty("sampler").GetString();
-            fileParameters.Seed = json.RootElement.GetProperty("seed").GetInt64();
-            fileParameters.CFGScale = json.RootElement.GetProperty("scale").GetDecimal();
+            fileParameters.Steps = rootEl.GetProperty("steps").GetInt32();
+            fileParameters.Sampler = rootEl.GetProperty("sampler").GetString();
+            fileParameters.Seed = rootEl.GetProperty("seed").GetInt64();
+            fileParameters.CFGScale = rootEl.GetProperty("scale").GetDecimal();
 
-            var properties = json.RootElement.EnumerateObject();
-
-            foreach (var property in properties)
+            foreach (var property in rootEl.EnumerateObject())
             {
-                if (property.Name != "uc" && property.Name != "prompt")
+                if (!property.NameEquals("uc"u8) && !property.NameEquals("prompt"u8))
                 {
-                    propList.Add($"{property.Name}: {property.Value.ToString()}");
+                    if (otherBuilder.Length > 0) otherBuilder.Append(", ");
+                    otherBuilder.Append(property.Name).Append(": ");
+                    AppendJsonElementValue(otherBuilder, property.Value);
                 }
             }
 
-
-            fileParameters.NegativePrompt = json.RootElement.GetProperty("uc").GetString();
+            fileParameters.NegativePrompt = rootEl.GetProperty("uc").GetString();
         }
 
-        propList.Add($"model hash: {fileParameters.ModelHash}");
-
-        fileParameters.OtherParameters = string.Join(", ", propList);
+        if (otherBuilder.Length > 0) otherBuilder.Append(", ");
+        otherBuilder.Append("model hash: ").Append(fileParameters.ModelHash);
+        fileParameters.OtherParameters = otherBuilder.ToString();
 
         var pngIHDR = directories.FirstOrDefault(d => d.Name == "PNG-IHDR");
 
@@ -1559,24 +1638,22 @@ public class Metadata
 
         fileParameters.WorkflowId = data.GetHashCode().ToString("X");
         fileParameters.Workflow = data;
-
-        var parts = data.Split(new[] { '\n' });
+        fileParameters.Parameters = data;
 
         const string negativePromptKey = "Negative prompt: ";
         const string modelKey = "Stable Diffusion model: ";
         const string widthKey = "Width: ";
 
-        fileParameters.Parameters = data;
-
         var state = 0;
 
-        fileParameters.Prompt = "";
-        fileParameters.NegativePrompt = "";
+        StringBuilder? promptSb = null;
+        StringBuilder? negativeSb = null;
+        StringBuilder? otherSb = null;
 
-        string otherParam = "";
-
-        foreach (var part in parts)
+        var dataSpan = data.AsSpan();
+        foreach (var lineRange in dataSpan.Split('\n'))
         {
+            var part = dataSpan[lineRange];
             var isNegativePrompt = part.StartsWith(negativePromptKey, StringComparison.InvariantCultureIgnoreCase);
             var isModel = part.StartsWith(modelKey, StringComparison.InvariantCultureIgnoreCase);
             var isWidth = part.StartsWith(widthKey, StringComparison.InvariantCultureIgnoreCase);
@@ -1597,77 +1674,67 @@ public class Metadata
             switch (state)
             {
                 case 0:
-                    fileParameters.Prompt += part + "\n";
+                    promptSb ??= new StringBuilder();
+                    promptSb.Append(part).Append('\n');
                     break;
                 case 2:
+                    negativeSb ??= new StringBuilder();
                     if (isNegativePrompt)
                     {
-                        fileParameters.NegativePrompt += part.Substring(negativePromptKey.Length);
+                        negativeSb.Append(part.Slice(negativePromptKey.Length));
                     }
                     else
                     {
-                        fileParameters.NegativePrompt += part + "\n";
+                        negativeSb.Append(part).Append('\n');
                     }
                     break;
                 case 1:
-
-
-                    var subParts = part.Split(new[] { ',' });
-                    foreach (var keyValue in subParts)
+                    foreach (var subRange in part.Split(','))
                     {
-                        var kvp = keyValue.Split(new[] { ':' });
-                        switch (kvp[0].Trim())
+                        var keyValue = part[subRange];
+                        int colonIdx = keyValue.IndexOf(':');
+                        if (colonIdx < 0) continue;
+                        var key = keyValue.Slice(0, colonIdx).Trim();
+                        var val = keyValue.Slice(colonIdx + 1).Trim();
+                        switch (key)
                         {
                             case "Steps":
-                                fileParameters.Steps = int.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                fileParameters.Steps = int.Parse(val, CultureInfo.InvariantCulture);
                                 break;
                             case "Sampler":
-                                fileParameters.Sampler = kvp[1].Trim();
+                                fileParameters.Sampler = val.ToString();
                                 break;
                             case "Guidance Scale":
-                                fileParameters.CFGScale = decimal.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                fileParameters.CFGScale = decimal.Parse(val, CultureInfo.InvariantCulture);
                                 break;
                             case "Seed":
-                                fileParameters.Seed = long.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                fileParameters.Seed = long.Parse(val, CultureInfo.InvariantCulture);
                                 break;
                             case "Width":
-                                fileParameters.Width = int.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                fileParameters.Width = int.Parse(val, CultureInfo.InvariantCulture);
                                 break;
                             case "Height":
-                                fileParameters.Height = int.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                fileParameters.Height = int.Parse(val, CultureInfo.InvariantCulture);
                                 break;
                             case "Prompt Strength":
-                                fileParameters.PromptStrength = decimal.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                fileParameters.PromptStrength = decimal.Parse(val, CultureInfo.InvariantCulture);
                                 break;
-                                //case "Model hash":
-                                //    fileParameters.ModelHash = kvp[1].Trim();
-                                //    break;
-                                //case "Batch size":
-                                //    fileParameters.BatchSize = int.Parse(kvp[1].Trim());
-                                //    break;
-                                //case "Hypernet":
-                                //    fileParameters.HyperNetwork = kvp[1].Trim();
-                                //    break;
-                                //case "Hypernet strength":
-                                //    fileParameters.HyperNetworkStrength = decimal.Parse(kvp[1].Trim());
-                                //    break;
-                                //case "aesthetic_score":
-                                //    fileParameters.AestheticScore = decimal.Parse(kvp[1].Trim());
-                                //    break;
                         }
                     }
 
-                    otherParam += part + "\n";
-
+                    otherSb ??= new StringBuilder();
+                    otherSb.Append(part).Append('\n');
                     break;
                 case 3:
-                    otherParam += part + "\n";
+                    otherSb ??= new StringBuilder();
+                    otherSb.Append(part).Append('\n');
                     break;
             }
-
         }
 
-        fileParameters.OtherParameters = otherParam;
+        fileParameters.Prompt = promptSb?.ToString() ?? string.Empty;
+        fileParameters.NegativePrompt = negativeSb?.ToString() ?? string.Empty;
+        fileParameters.OtherParameters = otherSb?.ToString() ?? string.Empty;
 
         return fileParameters;
     }
@@ -1675,98 +1742,83 @@ public class Metadata
     internal static FileParameters ReadFooocusMREParameters(string data)
     {
         var fp = new FileParameters();
-        var json = data.Substring("Comment: ".Length);
-        var root = JsonDocument.Parse(json);
+        var json = data.StartsWith("Comment: ", StringComparison.Ordinal)
+            ? data.Substring("Comment: ".Length)
+            : data;
+        using var root = JsonDocument.Parse(json);
+        var rootEl = root.RootElement;
 
         fp.WorkflowId = json.GetHashCode().ToString("X");
         fp.Workflow = json;
 
-        fp.Prompt = root.RootElement.GetProperty("prompt").GetString();
+        fp.Prompt = rootEl.GetProperty("prompt").GetString();
+        fp.Prompt = AppendJsonStringArray(fp.Prompt, rootEl, "real_prompt", ", ");
 
-        string real_prompt;
+        fp.NegativePrompt = rootEl.GetProperty("negative_prompt").GetString();
+        fp.NegativePrompt = AppendJsonStringArray(fp.NegativePrompt, rootEl, "real_negative_prompt", ", ");
 
-        try
-        {
-            var real_prompt_array = root.RootElement.GetProperty("real_prompt").EnumerateArray();
-            real_prompt = string.Join(", ", real_prompt_array);
-
-            if (!string.IsNullOrEmpty(real_prompt))
-            {
-                if (!string.IsNullOrEmpty(fp.Prompt))
-                    fp.Prompt += ", ";
-
-                fp.Prompt += real_prompt;
-            }
-        }
-        catch
-        {
-            // Ignore real_prompt if it fails
-        }
-
-        fp.NegativePrompt = root.RootElement.GetProperty("negative_prompt").GetString();
-
-        string real_negative_prompt;
-
-        try
-        {
-            var real_negative_prompt_array = root.RootElement.GetProperty("real_negative_prompt").EnumerateArray();
-            real_negative_prompt = string.Join(", ", real_negative_prompt_array);
-
-            if (!string.IsNullOrEmpty(real_negative_prompt))
-            {
-                if (!string.IsNullOrEmpty(fp.NegativePrompt))
-                    fp.NegativePrompt += ", ";
-
-                fp.NegativePrompt += real_negative_prompt;
-            }
-        }
-        catch
-        {
-            // Ignore real_negative_prompt if it fails
-        }
-
-        fp.PromptStrength = root.RootElement.GetProperty("positive_prompt_strength").GetDecimal();
-        fp.Steps = root.RootElement.GetProperty("steps").GetInt32();
-        fp.CFGScale = root.RootElement.GetProperty("cfg").GetDecimal();
-        fp.Height = root.RootElement.GetProperty("height").GetInt32();
-        fp.Width = root.RootElement.GetProperty("width").GetInt32();
-        fp.Seed = root.RootElement.GetProperty("seed").GetInt64();
-        fp.Sampler = root.RootElement.GetProperty("sampler").GetString();
-        fp.Model = root.RootElement.GetProperty("base_model").GetString();
+        fp.PromptStrength = rootEl.GetProperty("positive_prompt_strength").GetDecimal();
+        fp.Steps = rootEl.GetProperty("steps").GetInt32();
+        fp.CFGScale = rootEl.GetProperty("cfg").GetDecimal();
+        fp.Height = rootEl.GetProperty("height").GetInt32();
+        fp.Width = rootEl.GetProperty("width").GetInt32();
+        fp.Seed = rootEl.GetProperty("seed").GetInt64();
+        fp.Sampler = rootEl.GetProperty("sampler").GetString();
+        fp.Model = rootEl.GetProperty("base_model").GetString();
 
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Size: {fp.Width}x{fp.Height}";
 
         return fp;
     }
 
+    private static string? AppendJsonStringArray(string? initial, JsonElement root, string propertyName, string separator)
+    {
+        if (!root.TryGetProperty(propertyName, out var arrProp) || arrProp.ValueKind != JsonValueKind.Array)
+        {
+            return initial;
+        }
+
+        StringBuilder? sb = null;
+        foreach (var item in arrProp.EnumerateArray())
+        {
+            if (sb == null)
+            {
+                sb = new StringBuilder();
+                if (!string.IsNullOrEmpty(initial))
+                {
+                    sb.Append(initial).Append(separator);
+                }
+            }
+            else
+            {
+                sb.Append(separator);
+            }
+            AppendJsonElementValue(sb, item);
+        }
+
+        return sb != null ? sb.ToString() : initial;
+    }
 
     internal static FileParameters ReadStableSwarmParameters(string data)
     {
-        if (data.StartsWith("parameters: "))
+        if (data.StartsWith("parameters: ", StringComparison.Ordinal))
         {
             data = data.Substring("parameters: ".Length);
         }
 
-        var json = JsonDocument.Parse(data);
+        using var json = JsonDocument.Parse(data);
 
         var fp = new FileParameters();
         fp.WorkflowId = data.GetHashCode().ToString("X");
         fp.Workflow = data;
 
         var root = json.RootElement;
-
-
         var suiRoot = root.GetProperty("sui_image_params");
 
         fp.Prompt = suiRoot.GetProperty("prompt").GetString();
         fp.NegativePrompt = suiRoot.GetProperty("negativeprompt").GetString();
         fp.Steps = suiRoot.GetProperty("steps").GetInt32();
         fp.CFGScale = suiRoot.GetProperty("cfgscale").GetDecimal();
-
-        //var resolution = root.GetProperty("resolution").GetString();
-        //resolution = resolution.Substring(1, resolution.Length - 2);
-        //var parts = resolution.Split(new[] { ',' }, StringSplitOptions.TrimEntries);
-
         fp.Width = suiRoot.GetProperty("width").GetInt32();
         fp.Height = suiRoot.GetProperty("height").GetInt32();
         fp.Seed = suiRoot.GetProperty("seed").GetInt64();
@@ -1781,7 +1833,6 @@ public class Metadata
             fp.Model = model.GetString();
         }
 
-        //fp.ModelHash = root.GetProperty("base_model_hash").GetString();
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
 
         return fp;
@@ -1789,33 +1840,35 @@ public class Metadata
 
     private static FileParameters ReadFooocusParameters(string data)
     {
+        using var json = JsonDocument.Parse(data);
+        return ReadFooocusParametersCore(data, json.RootElement);
+    }
+
+    private static FileParameters ReadFooocusParametersCore(string data, JsonElement root)
+    {
         var fp = new FileParameters();
 
         fp.WorkflowId = data.GetHashCode().ToString("X");
         fp.Workflow = data;
 
-        var json = JsonDocument.Parse(data);
-
-        var root = json.RootElement;
-
-        var fullPrompt = root.GetProperty("full_prompt").EnumerateArray().Select(x => x.GetString());
-        var fullNegativePrompt = root.GetProperty("full_negative_prompt").EnumerateArray().Select(x => x.GetString());
-
-        fp.Prompt = string.Join("\r\n", fullPrompt);
-        fp.NegativePrompt = string.Join("\r\n", fullNegativePrompt);
+        fp.Prompt = JoinJsonStringArray(root.GetProperty("full_prompt"), "\r\n");
+        fp.NegativePrompt = JoinJsonStringArray(root.GetProperty("full_negative_prompt"), "\r\n");
         fp.Steps = root.GetProperty("steps").GetInt32();
         fp.CFGScale = root.GetProperty("guidance_scale").GetDecimal();
 
         var resolution = root.GetProperty("resolution").GetString();
         if (!string.IsNullOrEmpty(resolution) && resolution.Length >= 2)
         {
-            resolution = resolution.Substring(1, resolution.Length - 2);
-            var parts = resolution.Split(new[] { ',' }, StringSplitOptions.TrimEntries);
-
-            if (parts.Length >= 2)
+            var inner = resolution.AsSpan(1, resolution.Length - 2);
+            int commaIdx = inner.IndexOf(',');
+            if (commaIdx >= 0)
             {
-                if (TryParsePositiveInt(parts[0], out var width)) fp.Width = width;
-                if (TryParsePositiveInt(parts[1], out var height)) fp.Height = height;
+                var wSpan = inner.Slice(0, commaIdx).Trim();
+                var hSpan = inner.Slice(commaIdx + 1).Trim();
+                if (int.TryParse(wSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var width) && width > 0)
+                    fp.Width = width;
+                if (int.TryParse(hSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var height) && height > 0)
+                    fp.Height = height;
             }
         }
         fp.Seed = root.GetProperty("seed").GetInt64();
@@ -1827,18 +1880,31 @@ public class Metadata
         return fp;
     }
 
+    private static string JoinJsonStringArray(JsonElement arrayElement, string separator)
+    {
+        var sb = new StringBuilder();
+        bool first = true;
+        foreach (var item in arrayElement.EnumerateArray())
+        {
+            if (!first) sb.Append(separator);
+            first = false;
+            sb.Append(item.GetString());
+        }
+        return sb.ToString();
+    }
+
     internal static FileParameters ReadRuinedFooocusParameters(string data)
     {
-        var parameters = data.Substring("parameters: ".Length);
-        var json = JsonDocument.Parse(parameters);
+        var parameters = data.StartsWith("parameters: ", StringComparison.Ordinal)
+            ? data.Substring("parameters: ".Length)
+            : data;
+        using var json = JsonDocument.Parse(parameters);
 
         var root = json.RootElement;
 
-        var fp = new FileParameters();
-
-
         if (root.TryGetProperty("software", out var softwareProperty))
         {
+            var fp = new FileParameters();
             fp.WorkflowId = parameters.GetHashCode().ToString("X");
             fp.Workflow = parameters;
 
@@ -1858,22 +1924,15 @@ public class Metadata
                 fp.ModelHash = root.GetProperty("base_model_hash").GetString();
                 fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
             }
-        }
-        else
-        {
-            fp = ReadFooocusParameters(data.Substring("parameters: ".Length));
+            return fp;
         }
 
-
-
-        return fp;
+        return ReadFooocusParametersCore(parameters, root);
     }
 
     internal static FileParameters ReadA111Parameters(string data)
     {
         var fileParameters = new FileParameters();
-
-        var parts = data.Split(new[] { '\n' });
 
         const string parametersKey = "parameters:";
         const string negativePromptKey = "Negative prompt:";
@@ -1885,11 +1944,15 @@ public class Metadata
 
         var state = 0;
 
-        fileParameters.Prompt = "";
-        fileParameters.NegativePrompt = "";
+        StringBuilder? promptSb = null;
+        StringBuilder? negativeSb = null;
+        ReadOnlySpan<char> firstNegativeLine = default;
+        bool hasFirstNegativeLine = false;
 
-        foreach (var part in parts)
+        var dataSpan = data.AsSpan();
+        foreach (var lineRange in dataSpan.Split('\n'))
         {
+            var part = dataSpan[lineRange];
             var isNegativePrompt = part.StartsWith(negativePromptKey, StringComparison.InvariantCultureIgnoreCase);
             var isPromptStart = part.StartsWith(parametersKey, StringComparison.InvariantCultureIgnoreCase);
             var isOther = part.StartsWith(stepsKey, StringComparison.InvariantCultureIgnoreCase);
@@ -1910,90 +1973,116 @@ public class Metadata
             switch (state)
             {
                 case 0:
+                    promptSb ??= new StringBuilder(part.Length + 1);
                     if (isPromptStart)
                     {
-                        fileParameters.Prompt += StripPrefix(part, parametersKey) + "\n";
+                        promptSb.Append(StripPrefixSpan(part, parametersKey)).Append('\n');
                     }
                     else
                     {
-                        fileParameters.Prompt += part + "\n";
+                        promptSb.Append(part).Append('\n');
                     }
                     break;
                 case 1:
                     if (isNegativePrompt)
                     {
-                        fileParameters.NegativePrompt += part.Substring(negativePromptKey.Length);
+                        var negSlice = part.Slice(negativePromptKey.Length);
+                        if (negativeSb == null && !hasFirstNegativeLine)
+                        {
+                            firstNegativeLine = negSlice;
+                            hasFirstNegativeLine = true;
+                        }
+                        else
+                        {
+                            if (negativeSb == null)
+                            {
+                                negativeSb = new StringBuilder(firstNegativeLine.Length + negSlice.Length);
+                                negativeSb.Append(firstNegativeLine);
+                            }
+                            negativeSb.Append(negSlice);
+                        }
                     }
                     else
                     {
-                        fileParameters.NegativePrompt += part + "\n";
+                        if (negativeSb == null)
+                        {
+                            negativeSb = new StringBuilder((hasFirstNegativeLine ? firstNegativeLine.Length : 0) + part.Length + 1);
+                            if (hasFirstNegativeLine) negativeSb.Append(firstNegativeLine);
+                        }
+                        negativeSb.Append(part).Append('\n');
                     }
                     break;
                 case 2:
+                    fileParameters.OtherParameters = part.Length == data.Length ? data : part.ToString();
 
-                    fileParameters.OtherParameters = part;
-
-                    //var decimalFormatter = new DecimalFormatter();
-
-                    var subParts = part.Split(new[] { ',' });
-                    foreach (var keyValue in subParts)
+                    foreach (var subRange in part.Split(','))
                     {
-                        var kvp = keyValue.Split(new[] { ':' });
+                        var keyValue = part[subRange];
+                        int colonIdx = keyValue.IndexOf(':');
+                        if (colonIdx < 0) continue;
+                        var key = keyValue.Slice(0, colonIdx).Trim();
+                        var val = keyValue.Slice(colonIdx + 1).Trim();
                         try
                         {
-                            switch (kvp[0].Trim())
+                            switch (key)
                             {
                                 case "Steps":
-                                    fileParameters.Steps = int.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                    fileParameters.Steps = int.Parse(val, CultureInfo.InvariantCulture);
                                     break;
                                 case "Sampler":
-                                    fileParameters.Sampler = kvp[1].Trim();
+                                    fileParameters.Sampler = val.ToString();
                                     break;
                                 case "CFG scale":
-                                    fileParameters.CFGScale = decimal.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                    fileParameters.CFGScale = decimal.Parse(val, CultureInfo.InvariantCulture);
                                     break;
                                 case "Seed":
-                                    fileParameters.Seed = long.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                    fileParameters.Seed = long.Parse(val, CultureInfo.InvariantCulture);
                                     break;
                                 case "Size":
-                                    var size = kvp[1].Split(new[] { 'x' });
-                                    fileParameters.Width = int.Parse(size[0].Trim(), CultureInfo.InvariantCulture);
-                                    fileParameters.Height = int.Parse(size[1].Trim(), CultureInfo.InvariantCulture);
+                                    int xIdx = val.IndexOf('x');
+                                    if (xIdx > 0)
+                                    {
+                                        fileParameters.Width = int.Parse(val.Slice(0, xIdx).Trim(), CultureInfo.InvariantCulture);
+                                        fileParameters.Height = int.Parse(val.Slice(xIdx + 1).Trim(), CultureInfo.InvariantCulture);
+                                    }
                                     break;
                                 case "Model hash":
-                                    fileParameters.ModelHash = kvp[1].Trim();
+                                    fileParameters.ModelHash = val.ToString();
                                     break;
                                 case "Model":
-                                    fileParameters.Model = kvp[1].Trim();
+                                    fileParameters.Model = val.ToString();
                                     break;
                                 case "Batch size":
-                                    fileParameters.BatchSize = int.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                    fileParameters.BatchSize = int.Parse(val, CultureInfo.InvariantCulture);
                                     break;
                                 case "Hypernet":
-                                    fileParameters.HyperNetwork = kvp[1].Trim();
+                                    fileParameters.HyperNetwork = val.ToString();
                                     break;
                                 case "Hypernet strength":
-                                    fileParameters.HyperNetworkStrength = decimal.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                    fileParameters.HyperNetworkStrength = decimal.Parse(val, CultureInfo.InvariantCulture);
                                     break;
                                 case "aesthetic_score":
                                 case "Score":
-                                    fileParameters.AestheticScore = decimal.Parse(kvp[1].Trim(), CultureInfo.InvariantCulture);
+                                    fileParameters.AestheticScore = decimal.Parse(val, CultureInfo.InvariantCulture);
                                     break;
                             }
                         }
                         catch (Exception)
                         {
-
                         }
-
                     }
 
                     state = 3;
-
                     break;
             }
-
         }
+
+        fileParameters.Prompt = promptSb?.ToString() ?? string.Empty;
+        fileParameters.NegativePrompt = negativeSb != null
+            ? negativeSb.ToString()
+            : hasFirstNegativeLine
+                ? firstNegativeLine.ToString()
+                : string.Empty;
 
         return fileParameters;
     }
@@ -2001,11 +2090,6 @@ public class Metadata
     private static FileParameters? ReadAutomatic1111Parameters(string file, IEnumerable<Directory> directories)
     {
         FileParameters? fileParameters = null;
-
-        var ext = Path.GetExtension(file).ToLower();
-
-        //var parameters = directories.FirstOrDefault(d => d.Name == "PNG-tEXt")?.Tags
-        //    .FirstOrDefault(t => t.Name == "Textual Data")?.Description;
 
         decimal aestheticScore = 0m;
 
@@ -2072,7 +2156,7 @@ public class Metadata
 
         if (fileParameters == null)
         {
-            var parameterFile = file.Replace(ext, ".txt", StringComparison.InvariantCultureIgnoreCase);
+            var parameterFile = Path.ChangeExtension(file, ".txt");
 
             if (File.Exists(parameterFile))
             {
@@ -2111,14 +2195,14 @@ public class Metadata
         return false;
     }
 
-    private static string StripPrefix(string text, string prefix)
+    private static ReadOnlySpan<char> StripPrefixSpan(ReadOnlySpan<char> text, ReadOnlySpan<char> prefix)
     {
         if (!text.StartsWith(prefix, StringComparison.InvariantCultureIgnoreCase))
         {
             return text;
         }
-        var rest = text.Substring(prefix.Length);
-        return rest.StartsWith(' ') ? rest.Substring(1) : rest;
+        var rest = text.Slice(prefix.Length);
+        return rest.StartsWith(' ') ? rest.Slice(1) : rest;
     }
 
     private static bool TryFindTagWithPrefix(
@@ -2129,38 +2213,23 @@ public class Metadata
         [NotNullWhen(true)] out string? description,
         out string value)
     {
-        if (TryFindTag(directories, directoryName, tagName, t => t.Description is not null && t.Description.StartsWith(prefix), out var tag)
-            && tag.Description is not null)
-        {
-            description = tag.Description;
-            value = tag.Description.Substring(prefix.Length);
-            return true;
-        }
-        description = null;
-        value = string.Empty;
-        return false;
-    }
-
-    private static bool TryFindTag(IEnumerable<Directory> directories, string directoryName, string tagName, Func<Tag, bool> matchTag, [NotNullWhen(true)] out Tag? foundTag)
-    {
         foreach (var directory in directories)
         {
             if (directory.Name == directoryName)
             {
                 foreach (var tag in directory.Tags)
                 {
-                    if (tag.Name == tagName)
+                    if (tag.Name == tagName && tag.Description is { } desc && desc.StartsWith(prefix, StringComparison.Ordinal))
                     {
-                        if (matchTag(tag))
-                        {
-                            foundTag = tag;
-                            return true;
-                        }
+                        description = desc;
+                        value = desc.Substring(prefix.Length);
+                        return true;
                     }
                 }
             }
         }
-        foundTag = null;
+        description = null;
+        value = string.Empty;
         return false;
     }
 }

@@ -20,30 +20,42 @@ public class ComfyUIParser
     public IReadOnlyCollection<Node>? Parse(string workflowId, string? workflow)
     {
         if (workflow == null) return null;
-        var root = JsonDocument.Parse(workflow);
+        using var root = JsonDocument.Parse(workflow);
+        return Parse(workflowId, root.RootElement);
+    }
 
-        JsonElement rootElement = root.RootElement;
-
-        if (rootElement.TryGetProperty("prompt", out var tempElement))
+    public IReadOnlyCollection<Node>? Parse(string workflowId, JsonElement rootElement)
+    {
+        if (rootElement.ValueKind == JsonValueKind.Object)
         {
-            rootElement = tempElement;
-        }
-        else if (rootElement.TryGetProperty("workflow", out var workflowElement))
-        {
-            rootElement = workflowElement;
+            if (rootElement.TryGetProperty("prompt", out var tempElement))
+            {
+                rootElement = tempElement;
+            }
+            else if (rootElement.TryGetProperty("workflow", out var workflowElement))
+            {
+                rootElement = workflowElement;
+            }
         }
 
         if (rootElement.ValueKind == JsonValueKind.String)
         {
             var str = rootElement.GetString();
             if (string.IsNullOrWhiteSpace(str)) return null;
-            var tempRoot = JsonDocument.Parse(str);
-            rootElement = tempRoot.RootElement;
+            using var tempRoot = JsonDocument.Parse(str);
+            return ParseCore(workflowId, tempRoot.RootElement);
         }
 
+        return ParseCore(workflowId, rootElement);
+    }
+
+    private IReadOnlyCollection<Node> ParseCore(string workflowId, JsonElement rootElement)
+    {
         IWorkflowParser parser;
 
-        if (rootElement.TryGetProperty("nodes", out var nodesProperty) && nodesProperty.ValueKind == JsonValueKind.Array)
+        if (rootElement.ValueKind == JsonValueKind.Object &&
+            rootElement.TryGetProperty("nodes", out var nodesProperty) &&
+            nodesProperty.ValueKind == JsonValueKind.Array)
         {
             parser = new AnimatedWebPWorkflowParser(_cache);
         }
@@ -51,7 +63,6 @@ public class ComfyUIParser
         {
             parser = new SimpleWorkflowParser();
         }
-
 
         return parser.Parse(workflowId, rootElement);
     }
