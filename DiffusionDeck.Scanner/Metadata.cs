@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO.Hashing;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Directory = MetadataExtractor.Directory;
@@ -22,7 +23,7 @@ namespace DiffusionDeck.IO;
 
 public partial class Metadata
 {
-    private static ConcurrentDictionary<string, List<string>> DirectoryTextFileCache = new();
+    private static readonly ConcurrentDictionary<string, List<string>> DirectoryTextFileCache = new();
 
     public static List<string> GetDirectoryTextFileCache(string path)
     {
@@ -553,7 +554,7 @@ public partial class Metadata
                                                             fileParameters.Workflow = makeData;
 
                                                             using var root = JsonDocument.Parse(makeData);
-                                                            fileParameters.WorkflowId = GetHashCode(root.RootElement).ToString("X");
+                                                            fileParameters.WorkflowId = GetWorkflowId(root.RootElement);
 
                                                             var pnodes = parser.Parse(fileParameters.WorkflowId, root.RootElement);
                                                             fileParameters.Nodes = pnodes;
@@ -923,7 +924,7 @@ public partial class Metadata
             {
                 FileName = "ffprobe",
                 RedirectStandardOutput = true,
-                RedirectStandardError = true,
+                RedirectStandardError = false,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
@@ -1080,14 +1081,27 @@ public partial class Metadata
 
         var fp = new FileParameters
         {
-            WorkflowId = command.GetHashCode().ToString("X"),
+            WorkflowId = Hashing.CalculateXxHash64(command),
             Workflow = command
         };
 
         var cmdSpan = command.AsSpan();
         var start = cmdSpan.IndexOf('"');
-        var end = cmdSpan[(start + 1)..].IndexOf('"') + start + 1;
-        fp.Prompt = cmdSpan.Slice(start + 1, end - start - 1).ToString();
+        if (start < 0)
+        {
+            fp.Prompt = command;
+            return fp;
+        }
+
+        var relEnd = cmdSpan[(start + 1)..].IndexOf('"');
+        if (relEnd < 0)
+        {
+            fp.Prompt = cmdSpan[(start + 1)..].ToString();
+            return fp;
+        }
+
+        var end = start + 1 + relEnd;
+        fp.Prompt = cmdSpan.Slice(start + 1, relEnd).ToString();
 
         var others = cmdSpan[(end + 1)..];
         while (!others.IsEmpty)
@@ -1096,24 +1110,39 @@ public partial class Metadata
             switch (arg)
             {
                 case "-s":
-                    if (TryNextSpaceToken(ref others, out var stepsVal))
-                        fp.Steps = int.Parse(stepsVal, CultureInfo.InvariantCulture);
+                    if (TryNextSpaceToken(ref others, out var stepsVal)
+                        && int.TryParse(stepsVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var steps))
+                    {
+                        fp.Steps = steps;
+                    }
                     break;
                 case "-S":
-                    if (TryNextSpaceToken(ref others, out var seedVal))
-                        fp.Seed = long.Parse(seedVal, CultureInfo.InvariantCulture);
+                    if (TryNextSpaceToken(ref others, out var seedVal)
+                        && long.TryParse(seedVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seed))
+                    {
+                        fp.Seed = seed;
+                    }
                     break;
                 case "-W":
-                    if (TryNextSpaceToken(ref others, out var widthVal))
-                        fp.Width = int.Parse(widthVal, CultureInfo.InvariantCulture);
+                    if (TryNextSpaceToken(ref others, out var widthVal)
+                        && int.TryParse(widthVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var width))
+                    {
+                        fp.Width = width;
+                    }
                     break;
                 case "-H":
-                    if (TryNextSpaceToken(ref others, out var heightVal))
-                        fp.Height = int.Parse(heightVal, CultureInfo.InvariantCulture);
+                    if (TryNextSpaceToken(ref others, out var heightVal)
+                        && int.TryParse(heightVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var height))
+                    {
+                        fp.Height = height;
+                    }
                     break;
                 case "-C":
-                    if (TryNextSpaceToken(ref others, out var cfgVal))
-                        fp.CFGScale = decimal.Parse(cfgVal, CultureInfo.InvariantCulture);
+                    if (TryNextSpaceToken(ref others, out var cfgVal)
+                        && decimal.TryParse(cfgVal, NumberStyles.Number, CultureInfo.InvariantCulture, out var cfgScale))
+                    {
+                        fp.CFGScale = cfgScale;
+                    }
                     break;
                 case "-A":
                     if (TryNextSpaceToken(ref others, out var samplerVal))
@@ -1203,44 +1232,75 @@ public partial class Metadata
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
 
         var workflow = workflowBuilder.ToString();
-        fp.WorkflowId = workflow.GetHashCode().ToString("X");
+        fp.WorkflowId = Hashing.CalculateXxHash64(workflow);
         fp.Workflow = workflow;
 
         return fp;
     }
 
     /// <summary>
-    /// Generate a hash of the property names
+    /// Generate a deterministic hash of the property names
     /// </summary>
     /// <param name="node"></param>
     /// <returns></returns>
-    private static int GetHashCode(JsonElement node)
+    private static string GetWorkflowId(JsonElement node)
     {
-        int result = 0;
+        var hasher = new XxHash64();
+        AppendStructureHash(hasher, node);
+        Span<byte> hash = stackalloc byte[8];
+        hasher.GetCurrentHash(hash);
+        return Convert.ToHexStringLower(hash);
+    }
+
+    private static void AppendStructureHash(XxHash64 hasher, JsonElement node)
+    {
         if (node.ValueKind == JsonValueKind.Array)
         {
+            hasher.Append("["u8);
             foreach (var element in node.EnumerateArray())
             {
                 if (element.ValueKind == JsonValueKind.Object)
                 {
-                    result = (result * 397) ^ GetHashCode(element);
+                    AppendStructureHash(hasher, element);
                 }
             }
+            hasher.Append("]"u8);
         }
         else if (node.ValueKind == JsonValueKind.Object)
         {
-            unchecked
+            hasher.Append("{"u8);
+            foreach (var property in node.EnumerateObject())
             {
-                foreach (var property in node.EnumerateObject())
-                {
-                    var hash = property.Name.GetHashCode();
-                    result = (result * 397) ^ hash;
-                    result = (result * 397) ^ GetHashCode(property.Value);
-                }
-                return result;
+                AppendUtf8(hasher, property.Name);
+                hasher.Append(":"u8);
+                AppendStructureHash(hasher, property.Value);
+                hasher.Append(","u8);
             }
+            hasher.Append("}"u8);
         }
-        return 0;
+    }
+
+    private static void AppendUtf8(XxHash64 hasher, string text)
+    {
+        int maxByteCount = Encoding.UTF8.GetMaxByteCount(text.Length);
+        if (maxByteCount <= 256)
+        {
+            Span<byte> buffer = stackalloc byte[maxByteCount];
+            int bytesWritten = Encoding.UTF8.GetBytes(text, buffer);
+            hasher.Append(buffer[..bytesWritten]);
+            return;
+        }
+
+        byte[] rented = ArrayPool<byte>.Shared.Rent(maxByteCount);
+        try
+        {
+            int bytesWritten = Encoding.UTF8.GetBytes(text, rented);
+            hasher.Append(rented.AsSpan(0, bytesWritten));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
 
 
@@ -1265,7 +1325,7 @@ public partial class Metadata
             fp.Workflow = json;
 
             using var root = JsonDocument.Parse(json);
-            fp.WorkflowId = GetHashCode(root.RootElement).ToString("X");
+            fp.WorkflowId = GetWorkflowId(root.RootElement);
 
             var pnodes = parser.Parse(fp.WorkflowId, root.RootElement);
             fp.Nodes = pnodes;
@@ -1285,6 +1345,57 @@ public partial class Metadata
         }
     }
 
+    private static string? GetJsonString(JsonElement element, string propertyName)
+    {
+        return element.ValueKind == JsonValueKind.Object
+               && element.TryGetProperty(propertyName, out var prop)
+               && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
+    }
+
+    private static bool TryGetJsonInt32(JsonElement element, string propertyName, out int value)
+    {
+        if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty(propertyName, out var prop))
+        {
+            if (prop.ValueKind == JsonValueKind.Number)
+                return prop.TryGetInt32(out value);
+            if (prop.ValueKind == JsonValueKind.String)
+                return int.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        value = 0;
+        return false;
+    }
+
+    private static bool TryGetJsonInt64(JsonElement element, string propertyName, out long value)
+    {
+        if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty(propertyName, out var prop))
+        {
+            if (prop.ValueKind == JsonValueKind.Number)
+                return prop.TryGetInt64(out value);
+            if (prop.ValueKind == JsonValueKind.String)
+                return long.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        value = 0;
+        return false;
+    }
+
+    private static bool TryGetJsonDecimal(JsonElement element, string propertyName, out decimal value)
+    {
+        if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty(propertyName, out var prop))
+        {
+            if (prop.ValueKind == JsonValueKind.Number)
+                return prop.TryGetDecimal(out value);
+            if (prop.ValueKind == JsonValueKind.String)
+                return decimal.TryParse(prop.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out value);
+        }
+
+        value = 0m;
+        return false;
+    }
+
     internal static FileParameters ReadInvokeAIParametersNew(string file, string description)
     {
         var json = description.StartsWith("sd-metadata: ", StringComparison.Ordinal)
@@ -1293,33 +1404,55 @@ public partial class Metadata
 
         var fp = new FileParameters
         {
-            WorkflowId = json.GetHashCode().ToString("X"),
+            WorkflowId = Hashing.CalculateXxHash64(json),
             Workflow = json
         };
 
         using var root = JsonDocument.Parse(json);
-        var image = root.RootElement.GetProperty("image");
-        var prompt = image.GetProperty("prompt");
-        if (prompt.ValueKind == JsonValueKind.Array)
-        {
-            var promptArrayEnumerator = prompt.EnumerateArray();
-            promptArrayEnumerator.MoveNext();
-            var promptObject = promptArrayEnumerator.Current;
-            fp.Prompt = promptObject.GetProperty("prompt").GetString();
-            fp.PromptStrength = promptObject.GetProperty("weight").GetDecimal();
-        }
-        else if (prompt.ValueKind == JsonValueKind.String)
-        {
-            fp.Prompt = prompt.GetString();
-        }
+        fp.ModelHash = GetJsonString(root.RootElement, "model_hash");
 
-        fp.ModelHash = root.RootElement.GetProperty("model_hash").GetString();
-        fp.Steps = image.GetProperty("steps").GetInt32();
-        fp.CFGScale = image.GetProperty("cfg_scale").GetDecimal();
-        fp.Height = image.GetProperty("height").GetInt32();
-        fp.Width = image.GetProperty("width").GetInt32();
-        fp.Seed = image.GetProperty("seed").GetInt64();
-        fp.Sampler = image.GetProperty("sampler").GetString();
+        if (root.RootElement.ValueKind == JsonValueKind.Object
+            && root.RootElement.TryGetProperty("image", out var image)
+            && image.ValueKind == JsonValueKind.Object)
+        {
+            if (image.TryGetProperty("prompt", out var prompt))
+            {
+                if (prompt.ValueKind == JsonValueKind.Array)
+                {
+                    var promptArrayEnumerator = prompt.EnumerateArray();
+                    if (promptArrayEnumerator.MoveNext())
+                    {
+                        var promptObject = promptArrayEnumerator.Current;
+                        if (promptObject.ValueKind == JsonValueKind.Object)
+                        {
+                            fp.Prompt = GetJsonString(promptObject, "prompt");
+                            if (TryGetJsonDecimal(promptObject, "weight", out var weight))
+                                fp.PromptStrength = weight;
+                        }
+                        else if (promptObject.ValueKind == JsonValueKind.String)
+                        {
+                            fp.Prompt = promptObject.GetString();
+                        }
+                    }
+                }
+                else if (prompt.ValueKind == JsonValueKind.String)
+                {
+                    fp.Prompt = prompt.GetString();
+                }
+            }
+
+            if (TryGetJsonInt32(image, "steps", out var steps))
+                fp.Steps = steps;
+            if (TryGetJsonDecimal(image, "cfg_scale", out var cfgScale))
+                fp.CFGScale = cfgScale;
+            if (TryGetJsonInt32(image, "height", out var height))
+                fp.Height = height;
+            if (TryGetJsonInt32(image, "width", out var width))
+                fp.Width = width;
+            if (TryGetJsonInt64(image, "seed", out var seed))
+                fp.Seed = seed;
+            fp.Sampler = GetJsonString(image, "sampler");
+        }
 
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
 
@@ -1334,21 +1467,26 @@ public partial class Metadata
 
         var fp = new FileParameters
         {
-            WorkflowId = json.GetHashCode().ToString("X"),
+            WorkflowId = Hashing.CalculateXxHash64(json),
             Workflow = json
         };
 
         using var root = JsonDocument.Parse(json);
         var image = root.RootElement;
 
-        fp.Prompt = image.GetProperty("positive_prompt").GetString();
-        fp.NegativePrompt = image.GetProperty("negative_prompt").GetString();
-        fp.Steps = image.GetProperty("steps").GetInt32();
-        fp.CFGScale = image.GetProperty("cfg_scale").GetDecimal();
-        fp.Height = image.GetProperty("height").GetInt32();
-        fp.Width = image.GetProperty("width").GetInt32();
-        fp.Seed = image.GetProperty("seed").GetInt64();
-        fp.Sampler = image.GetProperty("scheduler").GetString();
+        fp.Prompt = GetJsonString(image, "positive_prompt");
+        fp.NegativePrompt = GetJsonString(image, "negative_prompt");
+        if (TryGetJsonInt32(image, "steps", out var steps))
+            fp.Steps = steps;
+        if (TryGetJsonDecimal(image, "cfg_scale", out var cfgScale))
+            fp.CFGScale = cfgScale;
+        if (TryGetJsonInt32(image, "height", out var height))
+            fp.Height = height;
+        if (TryGetJsonInt32(image, "width", out var width))
+            fp.Width = width;
+        if (TryGetJsonInt64(image, "seed", out var seed))
+            fp.Seed = seed;
+        fp.Sampler = GetJsonString(image, "scheduler");
 
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
 
@@ -1412,25 +1550,48 @@ public partial class Metadata
         {
             workflowBuilder.Append("Comment: ").AppendLine(commentValue);
 
-            using var json = JsonDocument.Parse(commentValue.AsMemory().TrimStart());
-            var rootEl = json.RootElement;
-
-            fileParameters.Steps = rootEl.GetProperty("steps").GetInt32();
-            fileParameters.Sampler = rootEl.GetProperty("sampler").GetString();
-            fileParameters.Seed = rootEl.GetProperty("seed").GetInt64();
-            fileParameters.CFGScale = rootEl.GetProperty("scale").GetDecimal();
-
-            foreach (var property in rootEl.EnumerateObject())
+            var trimmedComment = commentValue.AsMemory().TrimStart();
+            if (trimmedComment.Span.StartsWith("{", StringComparison.Ordinal))
             {
-                if (!property.NameEquals("uc"u8) && !property.NameEquals("prompt"u8))
+                JsonDocument? json = null;
+                try
                 {
-                    if (otherBuilder.Length > 0) otherBuilder.Append(", ");
-                    otherBuilder.Append(property.Name).Append(": ");
-                    AppendJsonElementValue(otherBuilder, property.Value);
+                    json = JsonDocument.Parse(trimmedComment);
+                }
+                catch (JsonException)
+                {
+                }
+
+                if (json != null)
+                {
+                    using (json)
+                    {
+                        var rootEl = json.RootElement;
+                        if (rootEl.ValueKind == JsonValueKind.Object)
+                        {
+                            if (TryGetJsonInt32(rootEl, "steps", out var steps))
+                                fileParameters.Steps = steps;
+                            fileParameters.Sampler = GetJsonString(rootEl, "sampler");
+                            if (TryGetJsonInt64(rootEl, "seed", out var seed))
+                                fileParameters.Seed = seed;
+                            if (TryGetJsonDecimal(rootEl, "scale", out var cfgScale))
+                                fileParameters.CFGScale = cfgScale;
+
+                            foreach (var property in rootEl.EnumerateObject())
+                            {
+                                if (!property.NameEquals("uc"u8) && !property.NameEquals("prompt"u8))
+                                {
+                                    if (otherBuilder.Length > 0) otherBuilder.Append(", ");
+                                    otherBuilder.Append(property.Name).Append(": ");
+                                    AppendJsonElementValue(otherBuilder, property.Value);
+                                }
+                            }
+
+                            fileParameters.NegativePrompt = GetJsonString(rootEl, "uc");
+                        }
+                    }
                 }
             }
-
-            fileParameters.NegativePrompt = rootEl.GetProperty("uc").GetString();
         }
 
         if (otherBuilder.Length > 0) otherBuilder.Append(", ");
@@ -1438,7 +1599,7 @@ public partial class Metadata
         fileParameters.OtherParameters = otherBuilder.ToString();
 
         var workflow = workflowBuilder.ToString();
-        fileParameters.WorkflowId = workflow.GetHashCode().ToString("X");
+        fileParameters.WorkflowId = Hashing.CalculateXxHash64(workflow);
         fileParameters.Workflow = workflow;
 
         return fileParameters;
@@ -1464,7 +1625,7 @@ public partial class Metadata
     {
         var fileParameters = new FileParameters
         {
-            WorkflowId = data.GetHashCode().ToString("X"),
+            WorkflowId = Hashing.CalculateXxHash64(data),
             Workflow = data,
             Parameters = data
         };
@@ -1528,25 +1689,31 @@ public partial class Metadata
                         switch (key)
                         {
                             case "Steps":
-                                fileParameters.Steps = int.Parse(val, CultureInfo.InvariantCulture);
+                                if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var steps))
+                                    fileParameters.Steps = steps;
                                 break;
                             case "Sampler":
                                 fileParameters.Sampler = val.ToString();
                                 break;
                             case "Guidance Scale":
-                                fileParameters.CFGScale = decimal.Parse(val, CultureInfo.InvariantCulture);
+                                if (decimal.TryParse(val, NumberStyles.Number, CultureInfo.InvariantCulture, out var cfgScale))
+                                    fileParameters.CFGScale = cfgScale;
                                 break;
                             case "Seed":
-                                fileParameters.Seed = long.Parse(val, CultureInfo.InvariantCulture);
+                                if (long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seed))
+                                    fileParameters.Seed = seed;
                                 break;
                             case "Width":
-                                fileParameters.Width = int.Parse(val, CultureInfo.InvariantCulture);
+                                if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var width))
+                                    fileParameters.Width = width;
                                 break;
                             case "Height":
-                                fileParameters.Height = int.Parse(val, CultureInfo.InvariantCulture);
+                                if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var height))
+                                    fileParameters.Height = height;
                                 break;
                             case "Prompt Strength":
-                                fileParameters.PromptStrength = decimal.Parse(val, CultureInfo.InvariantCulture);
+                                if (decimal.TryParse(val, NumberStyles.Number, CultureInfo.InvariantCulture, out var promptStrength))
+                                    fileParameters.PromptStrength = promptStrength;
                                 break;
                         }
                     }
@@ -1574,26 +1741,52 @@ public partial class Metadata
         var json = data.StartsWith("Comment: ", StringComparison.Ordinal)
             ? data["Comment: ".Length..]
             : data;
-        using var root = JsonDocument.Parse(json);
-        var rootEl = root.RootElement;
 
-        fp.WorkflowId = json.GetHashCode().ToString("X");
+        fp.WorkflowId = Hashing.CalculateXxHash64(json);
         fp.Workflow = json;
 
-        fp.Prompt = rootEl.GetProperty("prompt").GetString();
-        fp.Prompt = AppendJsonStringArray(fp.Prompt, rootEl, "real_prompt", ", ");
+        if (!json.AsSpan().TrimStart().StartsWith("{", StringComparison.Ordinal))
+        {
+            fp.OtherParameters = data;
+            return fp;
+        }
 
-        fp.NegativePrompt = rootEl.GetProperty("negative_prompt").GetString();
-        fp.NegativePrompt = AppendJsonStringArray(fp.NegativePrompt, rootEl, "real_negative_prompt", ", ");
+        JsonDocument root;
+        try
+        {
+            root = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            fp.OtherParameters = data;
+            return fp;
+        }
 
-        fp.PromptStrength = rootEl.GetProperty("positive_prompt_strength").GetDecimal();
-        fp.Steps = rootEl.GetProperty("steps").GetInt32();
-        fp.CFGScale = rootEl.GetProperty("cfg").GetDecimal();
-        fp.Height = rootEl.GetProperty("height").GetInt32();
-        fp.Width = rootEl.GetProperty("width").GetInt32();
-        fp.Seed = rootEl.GetProperty("seed").GetInt64();
-        fp.Sampler = rootEl.GetProperty("sampler").GetString();
-        fp.Model = rootEl.GetProperty("base_model").GetString();
+        using (root)
+        {
+            var rootEl = root.RootElement;
+
+            fp.Prompt = GetJsonString(rootEl, "prompt");
+            fp.Prompt = AppendJsonStringArray(fp.Prompt, rootEl, "real_prompt", ", ");
+
+            fp.NegativePrompt = GetJsonString(rootEl, "negative_prompt");
+            fp.NegativePrompt = AppendJsonStringArray(fp.NegativePrompt, rootEl, "real_negative_prompt", ", ");
+
+            if (TryGetJsonDecimal(rootEl, "positive_prompt_strength", out var promptStrength))
+                fp.PromptStrength = promptStrength;
+            if (TryGetJsonInt32(rootEl, "steps", out var steps))
+                fp.Steps = steps;
+            if (TryGetJsonDecimal(rootEl, "cfg", out var cfgScale))
+                fp.CFGScale = cfgScale;
+            if (TryGetJsonInt32(rootEl, "height", out var height))
+                fp.Height = height;
+            if (TryGetJsonInt32(rootEl, "width", out var width))
+                fp.Width = width;
+            if (TryGetJsonInt64(rootEl, "seed", out var seed))
+                fp.Seed = seed;
+            fp.Sampler = GetJsonString(rootEl, "sampler");
+            fp.Model = GetJsonString(rootEl, "base_model");
+        }
 
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Size: {fp.Width}x{fp.Height}";
 
@@ -1639,30 +1832,32 @@ public partial class Metadata
 
         var fp = new FileParameters
         {
-            WorkflowId = data.GetHashCode().ToString("X"),
+            WorkflowId = Hashing.CalculateXxHash64(data),
             Workflow = data
         };
 
         var root = json.RootElement;
-        var suiRoot = root.GetProperty("sui_image_params");
-
-        fp.Prompt = suiRoot.GetProperty("prompt").GetString();
-        fp.NegativePrompt = suiRoot.GetProperty("negativeprompt").GetString();
-        fp.Steps = suiRoot.GetProperty("steps").GetInt32();
-        fp.CFGScale = suiRoot.GetProperty("cfgscale").GetDecimal();
-        fp.Width = suiRoot.GetProperty("width").GetInt32();
-        fp.Height = suiRoot.GetProperty("height").GetInt32();
-        fp.Seed = suiRoot.GetProperty("seed").GetInt64();
-
-        if (suiRoot.TryGetProperty("sampler", out var sampler))
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("sui_image_params", out var suiRoot)
+            || suiRoot.ValueKind != JsonValueKind.Object)
         {
-            fp.Sampler = sampler.GetString();
+            return fp;
         }
 
-        if (suiRoot.TryGetProperty("model", out var model))
-        {
-            fp.Model = model.GetString();
-        }
+        fp.Prompt = GetJsonString(suiRoot, "prompt");
+        fp.NegativePrompt = GetJsonString(suiRoot, "negativeprompt");
+        if (TryGetJsonInt32(suiRoot, "steps", out var steps))
+            fp.Steps = steps;
+        if (TryGetJsonDecimal(suiRoot, "cfgscale", out var cfgScale))
+            fp.CFGScale = cfgScale;
+        if (TryGetJsonInt32(suiRoot, "width", out var width))
+            fp.Width = width;
+        if (TryGetJsonInt32(suiRoot, "height", out var height))
+            fp.Height = height;
+        if (TryGetJsonInt64(suiRoot, "seed", out var seed))
+            fp.Seed = seed;
+        fp.Sampler = GetJsonString(suiRoot, "sampler");
+        fp.Model = GetJsonString(suiRoot, "model");
 
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
 
@@ -1679,16 +1874,25 @@ public partial class Metadata
     {
         var fp = new FileParameters
         {
-            WorkflowId = data.GetHashCode().ToString("X"),
-            Workflow = data,
-
-            Prompt = JoinJsonStringArray(root.GetProperty("full_prompt"), "\r\n"),
-            NegativePrompt = JoinJsonStringArray(root.GetProperty("full_negative_prompt"), "\r\n"),
-            Steps = root.GetProperty("steps").GetInt32(),
-            CFGScale = root.GetProperty("guidance_scale").GetDecimal()
+            WorkflowId = Hashing.CalculateXxHash64(data),
+            Workflow = data
         };
 
-        var resolution = root.GetProperty("resolution").GetString();
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return fp;
+        }
+
+        if (root.TryGetProperty("full_prompt", out var fullPrompt))
+            fp.Prompt = JoinJsonStringArray(fullPrompt, "\r\n");
+        if (root.TryGetProperty("full_negative_prompt", out var fullNegativePrompt))
+            fp.NegativePrompt = JoinJsonStringArray(fullNegativePrompt, "\r\n");
+        if (TryGetJsonInt32(root, "steps", out var steps))
+            fp.Steps = steps;
+        if (TryGetJsonDecimal(root, "guidance_scale", out var guidanceScale))
+            fp.CFGScale = guidanceScale;
+
+        var resolution = GetJsonString(root, "resolution");
         if (!string.IsNullOrEmpty(resolution) && resolution.Length >= 2)
         {
             var inner = resolution.AsSpan(1, resolution.Length - 2);
@@ -1703,10 +1907,11 @@ public partial class Metadata
                     fp.Height = height;
             }
         }
-        fp.Seed = root.GetProperty("seed").GetInt64();
-        fp.Sampler = root.GetProperty("sampler").GetString();
-        fp.Model = root.GetProperty("base_model").GetString();
-        fp.ModelHash = root.GetProperty("base_model_hash").GetString();
+        if (TryGetJsonInt64(root, "seed", out var seed))
+            fp.Seed = seed;
+        fp.Sampler = GetJsonString(root, "sampler");
+        fp.Model = GetJsonString(root, "base_model");
+        fp.ModelHash = GetJsonString(root, "base_model_hash");
         fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
 
         return fp;
@@ -1714,13 +1919,20 @@ public partial class Metadata
 
     private static string JoinJsonStringArray(JsonElement arrayElement, string separator)
     {
+        if (arrayElement.ValueKind != JsonValueKind.Array)
+        {
+            return arrayElement.ValueKind == JsonValueKind.String
+                ? arrayElement.GetString() ?? string.Empty
+                : string.Empty;
+        }
+
         var sb = new StringBuilder();
         bool first = true;
         foreach (var item in arrayElement.EnumerateArray())
         {
             if (!first) sb.Append(separator);
             first = false;
-            sb.Append(item.GetString());
+            AppendJsonElementValue(sb, item);
         }
         return sb.ToString();
     }
@@ -1734,28 +1946,36 @@ public partial class Metadata
 
         var root = json.RootElement;
 
-        if (root.TryGetProperty("software", out var softwareProperty))
+        if (root.ValueKind == JsonValueKind.Object
+            && root.TryGetProperty("software", out var softwareProperty))
         {
             var fp = new FileParameters
             {
-                WorkflowId = parameters.GetHashCode().ToString("X"),
+                WorkflowId = Hashing.CalculateXxHash64(parameters),
                 Workflow = parameters
             };
 
-            var software = softwareProperty.GetString();
+            var software = softwareProperty.ValueKind == JsonValueKind.String
+                ? softwareProperty.GetString()
+                : null;
 
             if (software == "RuinedFooocus")
             {
-                fp.Prompt = root.GetProperty("Prompt").GetString();
-                fp.NegativePrompt = root.GetProperty("Negative").GetString();
-                fp.Steps = root.GetProperty("steps").GetInt32();
-                fp.CFGScale = root.GetProperty("cfg").GetDecimal();
-                fp.Width = root.GetProperty("width").GetInt32();
-                fp.Height = root.GetProperty("height").GetInt32();
-                fp.Seed = root.GetProperty("seed").GetInt64();
-                fp.Sampler = root.GetProperty("sampler_name").GetString();
-                fp.Model = root.GetProperty("base_model_name").GetString();
-                fp.ModelHash = root.GetProperty("base_model_hash").GetString();
+                fp.Prompt = GetJsonString(root, "Prompt");
+                fp.NegativePrompt = GetJsonString(root, "Negative");
+                if (TryGetJsonInt32(root, "steps", out var steps))
+                    fp.Steps = steps;
+                if (TryGetJsonDecimal(root, "cfg", out var cfgScale))
+                    fp.CFGScale = cfgScale;
+                if (TryGetJsonInt32(root, "width", out var width))
+                    fp.Width = width;
+                if (TryGetJsonInt32(root, "height", out var height))
+                    fp.Height = height;
+                if (TryGetJsonInt64(root, "seed", out var seed))
+                    fp.Seed = seed;
+                fp.Sampler = GetJsonString(root, "sampler_name");
+                fp.Model = GetJsonString(root, "base_model_name");
+                fp.ModelHash = GetJsonString(root, "base_model_hash");
                 fp.OtherParameters = $"Steps: {fp.Steps} Sampler: {fp.Sampler} CFG Scale: {fp.CFGScale} Seed: {fp.Seed} Size: {fp.Width}x{fp.Height}";
             }
             return fp;
@@ -1772,7 +1992,7 @@ public partial class Metadata
         const string negativePromptKey = "Negative prompt:";
         const string stepsKey = "Steps:";
 
-        fileParameters.WorkflowId = data.GetHashCode().ToString("X");
+        fileParameters.WorkflowId = Hashing.CalculateXxHash64(data);
         fileParameters.Workflow = data;
         fileParameters.Parameters = data;
 
@@ -1856,53 +2076,55 @@ public partial class Metadata
                         if (colonIdx < 0) continue;
                         var key = keyValue[..colonIdx].Trim();
                         var val = keyValue[(colonIdx + 1)..].Trim();
-                        try
+                        switch (key)
                         {
-                            switch (key)
-                            {
-                                case "Steps":
-                                    fileParameters.Steps = int.Parse(val, CultureInfo.InvariantCulture);
-                                    break;
-                                case "Sampler":
-                                    fileParameters.Sampler = val.ToString();
-                                    break;
-                                case "CFG scale":
-                                    fileParameters.CFGScale = decimal.Parse(val, CultureInfo.InvariantCulture);
-                                    break;
-                                case "Seed":
-                                    fileParameters.Seed = long.Parse(val, CultureInfo.InvariantCulture);
-                                    break;
-                                case "Size":
-                                    int xIdx = val.IndexOf('x');
-                                    if (xIdx > 0)
-                                    {
-                                        fileParameters.Width = int.Parse(val[..xIdx].Trim(), CultureInfo.InvariantCulture);
-                                        fileParameters.Height = int.Parse(val[(xIdx + 1)..].Trim(), CultureInfo.InvariantCulture);
-                                    }
-                                    break;
-                                case "Model hash":
-                                    fileParameters.ModelHash = val.ToString();
-                                    break;
-                                case "Model":
-                                    fileParameters.Model = val.ToString();
-                                    break;
-                                case "Batch size":
-                                    fileParameters.BatchSize = int.Parse(val, CultureInfo.InvariantCulture);
-                                    break;
-                                case "Hypernet":
-                                    fileParameters.HyperNetwork = val.ToString();
-                                    break;
-                                case "Hypernet strength":
-                                    fileParameters.HyperNetworkStrength = decimal.Parse(val, CultureInfo.InvariantCulture);
-                                    break;
-                                case "aesthetic_score":
-                                case "Score":
-                                    fileParameters.AestheticScore = decimal.Parse(val, CultureInfo.InvariantCulture);
-                                    break;
-                            }
-                        }
-                        catch (Exception)
-                        {
+                            case "Steps":
+                                if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var steps))
+                                    fileParameters.Steps = steps;
+                                break;
+                            case "Sampler":
+                                fileParameters.Sampler = val.ToString();
+                                break;
+                            case "CFG scale":
+                                if (decimal.TryParse(val, NumberStyles.Number, CultureInfo.InvariantCulture, out var cfgScale))
+                                    fileParameters.CFGScale = cfgScale;
+                                break;
+                            case "Seed":
+                                if (long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seed))
+                                    fileParameters.Seed = seed;
+                                break;
+                            case "Size":
+                                int xIdx = val.IndexOf('x');
+                                if (xIdx > 0
+                                    && int.TryParse(val[..xIdx].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var width)
+                                    && int.TryParse(val[(xIdx + 1)..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var height))
+                                {
+                                    fileParameters.Width = width;
+                                    fileParameters.Height = height;
+                                }
+                                break;
+                            case "Model hash":
+                                fileParameters.ModelHash = val.ToString();
+                                break;
+                            case "Model":
+                                fileParameters.Model = val.ToString();
+                                break;
+                            case "Batch size":
+                                if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out var batchSize))
+                                    fileParameters.BatchSize = batchSize;
+                                break;
+                            case "Hypernet":
+                                fileParameters.HyperNetwork = val.ToString();
+                                break;
+                            case "Hypernet strength":
+                                if (decimal.TryParse(val, NumberStyles.Number, CultureInfo.InvariantCulture, out var hypernetStrength))
+                                    fileParameters.HyperNetworkStrength = hypernetStrength;
+                                break;
+                            case "aesthetic_score":
+                            case "Score":
+                                if (decimal.TryParse(val, NumberStyles.Number, CultureInfo.InvariantCulture, out var score))
+                                    fileParameters.AestheticScore = score;
+                                break;
                         }
                     }
 
