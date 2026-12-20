@@ -10,11 +10,16 @@ public class LocalizationService
     private readonly SettingsService _settingsService;
     private readonly ILogger<LocalizationService> _logger;
     private readonly Dictionary<string, Dictionary<string, string>> _dictionaries = new(StringComparer.OrdinalIgnoreCase);
-    private readonly List<LanguageOption> _languages = new();
+    private readonly List<LanguageOption> _languages = [];
 
     public IReadOnlyList<LanguageOption> AvailableLanguages => _languages;
     public string ConfiguredLanguage => string.IsNullOrWhiteSpace(_settingsService.Current.Language) ? "auto" : _settingsService.Current.Language;
     public string ActiveLanguageCode { get; private set; } = "en-US";
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
 
     public event Action? OnLanguageChanged;
 
@@ -122,9 +127,7 @@ public class LocalizationService
         {
             try
             {
-                var parsed = JsonSerializer.Deserialize<List<LanguageOption>>(
-                    File.ReadAllText(langFile),
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                var parsed = JsonSerializer.Deserialize<List<LanguageOption>>(File.ReadAllText(langFile), JsonOptions);
                 if (parsed is { Count: > 0 })
                 {
                     _languages.AddRange(parsed);

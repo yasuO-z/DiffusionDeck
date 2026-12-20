@@ -24,7 +24,7 @@ public class ScanService
     private readonly NodePropertyCache _nodePropertyCache;
     private readonly SettingsService _settingsService;
     private readonly ILogger<ScanService> _logger;
-    private readonly object _stateLock = new();
+    private readonly Lock _stateLock = new();
     private readonly SemaphoreSlim _ingestLock = new(1, 1);
     private CancellationTokenSource? _cts;
 
@@ -95,7 +95,7 @@ public class ScanService
         {
             long tLock = perf != null ? Stopwatch.GetTimestamp() : 0;
             await _ingestLock.WaitAsync(token);
-            if (perf != null) perf.LockWaitTicks += Stopwatch.GetTimestamp() - tLock;
+            perf?.LockWaitTicks += Stopwatch.GetTimestamp() - tLock;
 
             try
             {
@@ -103,7 +103,7 @@ public class ScanService
 
                 long tFolders = perf != null ? Stopwatch.GetTimestamp() : 0;
                 var allFolders = _dataStore.GetFoldersSnapshot();
-                if (perf != null) perf.LoadFoldersTicks += Stopwatch.GetTimestamp() - tFolders;
+                perf?.LoadFoldersTicks += Stopwatch.GetTimestamp() - tFolders;
 
                 var rootFolders = targetFolderId.HasValue
                     ? allFolders.Where(f => f.Id == targetFolderId.Value).ToList()
@@ -119,7 +119,7 @@ public class ScanService
                 var dbExistingPaths = _dataStore.GetImagePaths()
                     .Select(p => p.Path)
                     .ToHashSet(pathComparer);
-                if (perf != null) perf.LoadExistingPathsTicks += Stopwatch.GetTimestamp() - tPaths;
+                perf?.LoadExistingPathsTicks += Stopwatch.GetTimestamp() - tPaths;
 
                 var ignorePaths = rebuild ? new HashSet<string>(pathComparer) : dbExistingPaths;
 
@@ -135,7 +135,7 @@ public class ScanService
                 }
 
                 int extensionCount = settings.FileExtensions
-                    .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Length;
 
                 var workItems = new List<(int RootFolderId, string FilePath)>();
@@ -208,11 +208,11 @@ public class ScanService
                 const int batchSize = 250;
                 var imageBatch = new List<ImageModel>(batchSize);
                 var nodeBatch = new List<ComfyNode>(batchSize * 16);
-                if (perf != null) perf.LoopSetupTicks += Stopwatch.GetTimestamp() - tLoopSetup;
+                perf?.LoopSetupTicks += Stopwatch.GetTimestamp() - tLoopSetup;
 
                 long tDbOpen = perf != null ? Stopwatch.GetTimestamp() : 0;
                 using var conn = _dataStore.OpenConnection();
-                if (perf != null) perf.DbOpenTicks += Stopwatch.GetTimestamp() - tDbOpen;
+                perf?.DbOpenTicks += Stopwatch.GetTimestamp() - tDbOpen;
 
                 foreach (var (rootFolderId, filePath) in workItems)
                 {
@@ -257,15 +257,15 @@ public class ScanService
                     {
                         var batchDbTiming = perf != null ? new DbWriteTiming() : null;
                         long tFlush = perf != null ? Stopwatch.GetTimestamp() : 0;
-                        var flushResult = FlushBatch(conn, imageBatch, nodeBatch, folderCache, dbExistingPaths, token, batchDbTiming);
-                        addedTotal += flushResult.TotalSaved;
+                        var (totalSaved, inserted, updated, nodesFlushed) = FlushBatch(conn, imageBatch, nodeBatch, folderCache, dbExistingPaths, token, batchDbTiming);
+                        addedTotal += totalSaved;
 
                         if (perf != null && batchDbTiming != null)
                         {
                             long flushElapsed = Stopwatch.GetTimestamp() - tFlush;
                             var batchLine = perf.RecordBatchFlush(
                                 flushElapsed, batchDbTiming,
-                                flushResult.Inserted, flushResult.Updated, flushResult.NodesFlushed,
+                                inserted, updated, nodesFlushed,
                                 processedTotal, total, sw.ElapsedTicks);
                             _logger.LogDebug("{BatchPerf}", batchLine);
                         }
@@ -284,15 +284,15 @@ public class ScanService
                 {
                     var batchDbTiming = perf != null ? new DbWriteTiming() : null;
                     long tFlush = perf != null ? Stopwatch.GetTimestamp() : 0;
-                    var flushResult = FlushBatch(conn, imageBatch, nodeBatch, folderCache, dbExistingPaths, token, batchDbTiming);
-                    addedTotal += flushResult.TotalSaved;
+                    var (totalSaved, inserted, updated, nodesFlushed) = FlushBatch(conn, imageBatch, nodeBatch, folderCache, dbExistingPaths, token, batchDbTiming);
+                    addedTotal += totalSaved;
 
                     if (perf != null && batchDbTiming != null)
                     {
                         long flushElapsed = Stopwatch.GetTimestamp() - tFlush;
                         var batchLine = perf.RecordBatchFlush(
                             flushElapsed, batchDbTiming,
-                            flushResult.Inserted, flushResult.Updated, flushResult.NodesFlushed,
+                            inserted, updated, nodesFlushed,
                             processedTotal, total, sw.ElapsedTicks);
                         _logger.LogDebug("{BatchPerf}", batchLine);
                     }
@@ -417,7 +417,7 @@ public class ScanService
 
             long tCommit = dbTiming != null ? Stopwatch.GetTimestamp() : 0;
             conn.Commit();
-            if (dbTiming != null) dbTiming.CommitTicks += Stopwatch.GetTimestamp() - tCommit;
+            dbTiming?.CommitTicks += Stopwatch.GetTimestamp() - tCommit;
 
             foreach (var img in toAdd)
             {
@@ -520,8 +520,7 @@ public class ScanService
                 var existing = _dataStore.GetImageFileStateByPath(filePath);
                 if (debugPerf) tStatAndState += Stopwatch.GetTimestamp() - tStatStart;
 
-                if (existing != null &&
-                    !existing.Unavailable &&
+                if (existing?.Unavailable is false &&
                     existing.FileSize == fi.Length &&
                     Math.Abs((fi.LastWriteTime - existing.ModifiedDate).TotalMilliseconds) < 50)
                 {
@@ -621,7 +620,7 @@ public class ScanService
 
                     long tCommit = dbTiming != null ? Stopwatch.GetTimestamp() : 0;
                     conn.Commit();
-                    if (dbTiming != null) dbTiming.CommitTicks += Stopwatch.GetTimestamp() - tCommit;
+                    dbTiming?.CommitTicks += Stopwatch.GetTimestamp() - tCommit;
 
                     foreach (var updatedPath in updatedPaths)
                     {
@@ -686,7 +685,7 @@ public class ScanService
         MetadataReadTiming? fileTiming = null)
     {
         image = null;
-        nodes = new List<ComfyNode>();
+        nodes = [];
         modelBuildTicks = 0;
 
         var fp = Metadata.ReadFromFile(filePath, parser, fileTiming);
@@ -789,9 +788,6 @@ public class ScanService
         long tStart = perf != null ? Stopwatch.GetTimestamp() : 0;
         Status = status;
         OnStatusChanged?.Invoke();
-        if (perf != null)
-        {
-            perf.RecordStatusUpdate(Stopwatch.GetTimestamp() - tStart);
-        }
+        perf?.RecordStatusUpdate(Stopwatch.GetTimestamp() - tStart);
     }
 }

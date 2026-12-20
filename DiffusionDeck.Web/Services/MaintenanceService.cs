@@ -62,15 +62,14 @@ public class MaintenanceService
             }
 
             // 2. Optionally preserve registered root folders
-            List<(string Path, bool Recursive, bool Watched)> savedRoots = new();
+            List<(string Path, bool Recursive, bool Watched)> savedRoots = [];
             if (preserveRootFolders)
             {
                 try
                 {
-                    savedRoots = _dataStore.GetRootFolders()
+                    savedRoots = [.. _dataStore.GetRootFolders()
                         .Where(f => !string.IsNullOrWhiteSpace(f.Path) && Directory.Exists(f.Path))
-                        .Select(f => (f.Path, f.Recursive, f.Watched))
-                        .ToList();
+                        .Select(f => (f.Path, f.Recursive, f.Watched))];
                 }
                 catch (Exception ex)
                 {

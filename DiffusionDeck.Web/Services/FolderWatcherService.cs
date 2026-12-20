@@ -46,9 +46,9 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
     private readonly MaintenanceService _maintenanceService;
     private readonly ILogger<FolderWatcherService> _logger;
 
-    private readonly object _watcherLock = new();
+    private readonly Lock _watcherLock = new();
     private readonly SemaphoreSlim _drainLock = new(1, 1);
-    private readonly List<FileSystemWatcher> _watchers = new();
+    private readonly List<FileSystemWatcher> _watchers = [];
     private readonly ConcurrentDictionary<string, PendingFsEvent> _pending =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
@@ -58,7 +58,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
     private bool _disposed;
 
     public int ActiveWatcherCount { get; private set; }
-    public IReadOnlyList<string> WatchedPaths { get; private set; } = Array.Empty<string>();
+    public IReadOnlyList<string> WatchedPaths { get; private set; } = [];
     public string? LastWarning { get; private set; }
     public string? LastActivityMessage { get; private set; }
 
@@ -136,7 +136,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
         {
             DisposeWatchersInternal();
             ActiveWatcherCount = 0;
-            WatchedPaths = Array.Empty<string>();
+            WatchedPaths = [];
         }
 
         if (_drainTask != null)
@@ -171,7 +171,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
             if (_isSuspended || !_settingsService.Current.EnableFolderWatch)
             {
                 ActiveWatcherCount = 0;
-                WatchedPaths = Array.Empty<string>();
+                WatchedPaths = [];
                 LastWarning = null;
                 _logger.LogInformation("Folder watchers stopped (suspended={Suspended}, enabled={Enabled})",
                     _isSuspended, _settingsService.Current.EnableFolderWatch);
@@ -193,7 +193,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                     _logger.LogWarning(ex, "Could not query folders snapshot to configure watchers");
                     LastWarning = $"Could not load watched folders: {ex.Message}";
                     ActiveWatcherCount = 0;
-                    WatchedPaths = Array.Empty<string>();
+                    WatchedPaths = [];
                     OnStateChanged?.Invoke();
                     return;
                 }
@@ -309,7 +309,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
         {
             DisposeWatchersInternal();
             ActiveWatcherCount = 0;
-            WatchedPaths = Array.Empty<string>();
+            WatchedPaths = [];
         }
 
         await _drainLock.WaitAsync();
@@ -676,7 +676,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                             if (!string.IsNullOrEmpty(oldPath) && !File.Exists(oldPath))
                             {
                                 var oldState = _dataStore.GetImageFileStateByPath(oldPath);
-                                if (oldState != null && !oldState.Unavailable)
+                                if (oldState?.Unavailable is false)
                                 {
                                     unavailableIds.Add(oldState.Id);
                                 }
@@ -696,7 +696,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
 
                             if (oldStateExisting.Unavailable)
                             {
-                                _dataStore.SetUnavailable(new[] { oldStateExisting.Id }, false);
+                                _dataStore.SetUnavailable([oldStateExisting.Id], false);
                                 restoredCount++;
                             }
 
@@ -729,7 +729,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                         if (!File.Exists(ev.FullPath))
                         {
                             var state = _dataStore.GetImageFileStateByPath(ev.FullPath);
-                            if (state != null && !state.Unavailable)
+                            if (state?.Unavailable is false)
                             {
                                 unavailableIds.Add(state.Id);
                             }
@@ -750,7 +750,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                         }
 
                         var state = _dataStore.GetImageFileStateByPath(ev.FullPath);
-                        if (state != null && !state.Unavailable)
+                        if (state?.Unavailable is false)
                         {
                             unavailableIds.Add(state.Id);
                         }
@@ -787,10 +787,10 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
 
             if (upsertsToIngest.Count > 0 && !_isSuspended)
             {
-                var res = await _scanService.IngestSpecificFilesAsync(upsertsToIngest, ct);
-                addedCount += res.Added;
-                updatedCount += res.Updated;
-                restoredCount += res.Restored;
+                var (added, updated, restored, errors) = await _scanService.IngestSpecificFilesAsync(upsertsToIngest, ct);
+                addedCount += added;
+                updatedCount += updated;
+                restoredCount += restored;
             }
 
             if (unavailableIds.Count > 0 && !_isSuspended)

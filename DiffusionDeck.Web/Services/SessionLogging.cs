@@ -4,7 +4,7 @@ namespace DiffusionDeck.Web.Services;
 
 public sealed class SessionLogWriter : IDisposable
 {
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
     private readonly StreamWriter _writer;
     private bool _disposed;
 

@@ -56,7 +56,7 @@ internal sealed class ScanPerformanceTracker
         long ModelBuildTicks,
         long RetryWaitTicks);
 
-    private readonly List<FolderDiscoveryStat> _folderDiscoveries = new();
+    private readonly List<FolderDiscoveryStat> _folderDiscoveries = [];
     private readonly Dictionary<string, ExtensionStats> _byExtension = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<SlowFileEntry> _slowestFiles = new(MaxSlowFiles + 1);
     private int _slowFileLiveLogCount;

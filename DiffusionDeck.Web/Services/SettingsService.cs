@@ -8,7 +8,7 @@ public class SettingsService
     private readonly Configuration<WebSettings> _config;
     private readonly ILogger<SettingsService> _logger;
     private readonly string _settingsPath;
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
 
     public WebSettings Current { get; private set; }
     public event Action? OnChanged;

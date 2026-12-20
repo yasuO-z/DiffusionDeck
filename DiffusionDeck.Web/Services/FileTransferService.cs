@@ -106,12 +106,12 @@ public class FileTransferService
 
         _settingsService.Update(s =>
         {
-            s.QuickCopyFolders ??= new List<string>();
+            s.QuickCopyFolders ??= [];
             s.QuickCopyFolders.RemoveAll(p => string.Equals(NormalizePath(p), normalized, comparison));
             s.QuickCopyFolders.Insert(0, normalized);
             if (s.QuickCopyFolders.Count > MaxQuickCopyFolders)
             {
-                s.QuickCopyFolders = s.QuickCopyFolders.Take(MaxQuickCopyFolders).ToList();
+                s.QuickCopyFolders = [.. s.QuickCopyFolders.Take(MaxQuickCopyFolders)];
             }
         });
     }
@@ -120,20 +120,17 @@ public class FileTransferService
     {
         var normalized = NormalizePath(folderPath);
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        _settingsService.Update(s =>
-        {
-            s.QuickCopyFolders?.RemoveAll(p => string.Equals(NormalizePath(p), normalized, comparison));
-        });
+        _settingsService.Update(s => s.QuickCopyFolders?.RemoveAll(p => string.Equals(NormalizePath(p), normalized, comparison)));
     }
 
     public Task<FileTransferResult> CopyFilesToFolderAsync(IEnumerable<ImagePath> files, string destinationDir)
     {
-        return Task.Run(() => CopyFilesInternal(files.ToList(), destinationDir));
+        return Task.Run(() => CopyFilesInternal([.. files], destinationDir));
     }
 
     public Task<FileTransferResult> MoveFilesToFolderAsync(IEnumerable<ImagePath> files, string destinationDir)
     {
-        return Task.Run(() => MoveFilesInternal(files.ToList(), destinationDir));
+        return Task.Run(() => MoveFilesInternal([.. files], destinationDir));
     }
 
     private FileTransferResult CopyFilesInternal(List<ImagePath> files, string destinationDir)

@@ -61,7 +61,7 @@ public static class ComfyExtraModelPathsParser
             }
             currentSection = null;
             currentBasePath = null;
-            currentItems = new();
+            currentItems = [];
             currentKey = null;
             currentKeyIndent = -1;
             inMultilineBlock = false;
@@ -262,8 +262,14 @@ public static class ComfyExtraModelPathsParser
         for (int i = 0; i < trimmed.Length; i++)
         {
             char c = trimmed[i];
-            if (c == '\'' && !inDouble) inSingle = !inSingle;
-            else if (c == '"' && !inSingle) inDouble = !inDouble;
+            if (c == '\'' && !inDouble)
+            {
+                inSingle = !inSingle;
+            }
+            else if (c == '"' && !inSingle)
+            {
+                inDouble = !inDouble;
+            }
             else if (c == ':' && !inSingle && !inDouble)
             {
                 if (i == trimmed.Length - 1 || char.IsWhiteSpace(trimmed[i + 1]))
@@ -281,8 +287,14 @@ public static class ComfyExtraModelPathsParser
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
-            if (c == '\'' && !inDouble) inSingle = !inSingle;
-            else if (c == '"' && !inSingle) inDouble = !inDouble;
+            if (c == '\'' && !inDouble)
+            {
+                inSingle = !inSingle;
+            }
+            else if (c == '"' && !inSingle)
+            {
+                inDouble = !inDouble;
+            }
             else if (c == '#' && !inSingle && !inDouble && (i == 0 || char.IsWhiteSpace(text[i - 1])))
             {
                 return text[..i].TrimEnd();

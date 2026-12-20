@@ -72,17 +72,16 @@ public class LocalOsService : ILocalOsService
             }
         }
 
-        return list
+        return [.. list
             .GroupBy(x => x.Path, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
-            .Select(g => g.First())
-            .ToList();
+            .Select(g => g.First())];
     }
 
     public IReadOnlyList<DirectoryEntry> GetSubdirectories(string path, bool includeHidden)
     {
         if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
         {
-            return Array.Empty<DirectoryEntry>();
+            return [];
         }
 
         var entries = new List<DirectoryEntry>();
@@ -291,13 +290,11 @@ public class LocalOsService : ILocalOsService
         string destFile = Path.Combine(filesDir, candidateName);
         string destInfo = Path.Combine(infoDir, candidateName + ".trashinfo");
 
-        int suffix = 1;
-        while (File.Exists(destFile) || Directory.Exists(destFile) || File.Exists(destInfo))
+        for (int suffix = 1; File.Exists(destFile) || Directory.Exists(destFile) || File.Exists(destInfo); suffix++)
         {
             candidateName = $"{nameWithoutExt}_{suffix}{ext}";
             destFile = Path.Combine(filesDir, candidateName);
             destInfo = Path.Combine(infoDir, candidateName + ".trashinfo");
-            suffix++;
         }
 
         // Encode path per FreeDesktop Trash spec (percent-encode non-ASCII/special except '/')

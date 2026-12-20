@@ -17,7 +17,7 @@ public class CivitaiModelInfo
     public string? VersionName { get; set; }
     public string? ModelType { get; set; }
     public string? BaseModel { get; set; }
-    public List<string> TrainedWords { get; set; } = new();
+    public List<string> TrainedWords { get; set; } = [];
     public string? PreviewImageUrl { get; set; }
     public bool PreviewIsVideo { get; set; }
     public bool PreviewNsfw { get; set; }
@@ -47,7 +47,7 @@ public class LocalModelRecord
     public string? AutoV2 => !string.IsNullOrEmpty(Sha256) && Sha256.Length >= 10 ? Sha256[..10] : null;
     public string? LocalPreviewPath { get; set; }
     public string? MetadataBaseModel { get; set; }
-    public List<string> MetadataTags { get; set; } = new();
+    public List<string> MetadataTags { get; set; } = [];
     public CivitaiModelInfo? Civitai { get; set; }
     public string PreviewKey => MediaUrl.PathToken(FullPath);
 }
@@ -61,7 +61,7 @@ public class ModelService : IDisposable
 
     private sealed class ModelCachePayload
     {
-        public List<LocalModelRecord> LocalModels { get; set; } = new();
+        public List<LocalModelRecord> LocalModels { get; set; } = [];
         public Dictionary<string, CivitaiModelInfo> HashCivitai { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -69,9 +69,9 @@ public class ModelService : IDisposable
     private readonly ILogger<ModelService> _logger;
     private readonly HttpClient _httpClient;
     private readonly string _cachePath;
-    private readonly object _lock = new();
+    private readonly Lock _lock = new();
 
-    private List<LocalModelRecord> _localModels = new();
+    private List<LocalModelRecord> _localModels = [];
     private Dictionary<string, CivitaiModelInfo> _hashCivitai = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
 
@@ -100,7 +100,7 @@ public class ModelService : IDisposable
     {
         lock (_lock)
         {
-            return _localModels.ToList();
+            return [.. _localModels];
         }
     }
 
@@ -171,8 +171,8 @@ public class ModelService : IDisposable
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         _settingsService.Update(s =>
         {
-            s.ModelFolders ??= new List<string>();
-            s.ModelFolderCategories ??= new Dictionary<string, string>();
+            s.ModelFolders ??= [];
+            s.ModelFolderCategories ??= [];
             if (!s.ModelFolders.Any(f => string.Equals(NormalizePath(f), norm, comparison)))
             {
                 s.ModelFolders.Add(norm);
@@ -192,8 +192,8 @@ public class ModelService : IDisposable
 
         _settingsService.Update(s =>
         {
-            s.ModelFolders ??= new List<string>();
-            s.ModelFolderCategories ??= new Dictionary<string, string>();
+            s.ModelFolders ??= [];
+            s.ModelFolderCategories ??= [];
             if (!string.IsNullOrWhiteSpace(yamlSourcePath))
             {
                 s.ExtraModelPathsYaml = yamlSourcePath.Trim();
@@ -638,7 +638,7 @@ public class ModelService : IDisposable
         var sw = Stopwatch.StartNew();
         try
         {
-            var folders = (_settingsService.Current.ModelFolders ?? new List<string>())
+            var folders = (_settingsService.Current.ModelFolders ?? [])
                 .Where(f => !string.IsNullOrWhiteSpace(f))
                 .Select(NormalizePath)
                 .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
@@ -763,7 +763,7 @@ public class ModelService : IDisposable
             {
                 lock (_lock)
                 {
-                    _localModels = results.OrderBy(m => m.Filename, StringComparer.OrdinalIgnoreCase).ToList();
+                    _localModels = [.. results.OrderBy(m => m.Filename, StringComparer.OrdinalIgnoreCase)];
                     SaveCacheLocked();
                 }
                 PushModelsToQueryBuilder();
@@ -798,9 +798,7 @@ public class ModelService : IDisposable
             List<LocalModelRecord> targets;
             lock (_lock)
             {
-                targets = _localModels
-                    .Where(m => string.IsNullOrEmpty(m.Sha256) && File.Exists(m.FullPath))
-                    .ToList();
+                targets = [.. _localModels.Where(m => string.IsNullOrEmpty(m.Sha256) && File.Exists(m.FullPath))];
             }
 
             int total = targets.Count;
@@ -863,13 +861,12 @@ public class ModelService : IDisposable
             List<LocalModelRecord> targets;
             lock (_lock)
             {
-                targets = _localModels
+                targets = [.. _localModels
                     .Where(m => File.Exists(m.FullPath)
                                 && (forceRefresh
                                     || m.Civitai == null
                                     || (m.Civitai.NotFound && (m.Civitai.QueriedHash?.Length ?? 0) < 64)
-                                    || (!m.Civitai.TriedRedFallback && (m.Civitai.NotFound || string.IsNullOrEmpty(m.Civitai.PreviewImageUrl)))))
-                    .ToList();
+                                    || (!m.Civitai.TriedRedFallback && (m.Civitai.NotFound || string.IsNullOrEmpty(m.Civitai.PreviewImageUrl)))))];
             }
 
             int total = targets.Count;
@@ -916,7 +913,7 @@ public class ModelService : IDisposable
                     || (rec.Civitai != null && (!rec.Civitai.TriedRedFallback || (rec.Civitai.QueriedHash?.Length ?? 0) < 64));
                 var (info, err) = await LookupCivitaiByHashAsync(hashToUse, shouldRefresh, token);
                 if (err != null) failed++;
-                else if (info?.NotFound == true) notFound++;
+                else if (info?.NotFound is true) notFound++;
                 else if (info != null) matched++;
 
                 processed++;
@@ -1110,11 +1107,10 @@ public class ModelService : IDisposable
                         }
                     }
 
-                    rec.MetadataTags = counts
+                    rec.MetadataTags = [.. counts
                         .OrderByDescending(kv => kv.Value)
                         .Take(12)
-                        .Select(kv => kv.Key)
-                        .ToList();
+                        .Select(kv => kv.Key)];
                 }
             }
         }
@@ -1129,14 +1125,14 @@ public class ModelService : IDisposable
         List<CommonModel> commonModels;
         lock (_lock)
         {
-            commonModels = _localModels.Select(m => new CommonModel
+            commonModels = _localModels.ConvertAll(m => new CommonModel
             {
                 Path = m.RelativePath,
                 Filename = m.Filename,
                 Hash = m.LegacyHash ?? string.Empty,
                 SHA256 = m.Sha256,
                 IsLocal = true
-            }).ToList();
+            });
         }
         QueryBuilder.SetModels(commonModels);
     }
@@ -1152,7 +1148,7 @@ public class ModelService : IDisposable
             {
                 lock (_lock)
                 {
-                    _localModels = payload.LocalModels ?? new List<LocalModelRecord>();
+                    _localModels = payload.LocalModels ?? [];
                     _hashCivitai = payload.HashCivitai != null
                         ? new Dictionary<string, CivitaiModelInfo>(payload.HashCivitai, StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, CivitaiModelInfo>(StringComparer.OrdinalIgnoreCase);
@@ -1216,5 +1212,6 @@ public class ModelService : IDisposable
     public void Dispose()
     {
         _httpClient.Dispose();
+        GC.SuppressFinalize(this);
     }
 }
