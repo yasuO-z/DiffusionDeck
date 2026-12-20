@@ -13,7 +13,7 @@ namespace DiffusionDeck.IO
             if (Directory.Exists(path))
             {
 
-                foreach (var extension in extensions.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                foreach (var extension in extensions.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     if (cancellationToken.IsCancellationRequested)
                     {
@@ -70,7 +70,7 @@ namespace DiffusionDeck.IO
 
             if (recursive)
             {
-                IEnumerable<string> dirs = Enumerable.Empty<string>();
+                IEnumerable<string> dirs = [];
 
                 try
                 {
@@ -104,7 +104,6 @@ namespace DiffusionDeck.IO
                     }
                 }
             }
-     
         }
 
         public static IEnumerable<string> GetFiles(string path, string extensions, HashSet<string>? ignoreFiles, bool recursive, HashSet<string> excludePaths, CancellationToken cancellationToken)
@@ -114,7 +113,7 @@ namespace DiffusionDeck.IO
             if (Directory.Exists(path))
             {
 
-                foreach (var extension in extensions.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                foreach (var extension in extensions.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     if (cancellationToken.IsCancellationRequested)
                     {
@@ -166,9 +165,7 @@ namespace DiffusionDeck.IO
         {
             foreach (var file in files)
             {
-                FileParameters? fp = null;
-
-                fp = Metadata.ReadFromFile(file, parser);
+                FileParameters? fp = Metadata.ReadFromFile(file, parser);
 
                 if (fp != null)
                 {

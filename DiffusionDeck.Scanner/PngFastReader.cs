@@ -38,7 +38,7 @@ internal static class PngFastReader
         Span<byte> sig = stackalloc byte[8];
         if (stream.ReadAtLeast(sig, 8, throwOnEndOfStream: false) < 8 || !sig.SequenceEqual(PngSignature))
         {
-            if (timing != null) timing.ContainerReadTicks += Stopwatch.GetTimestamp() - tContainer;
+            timing?.ContainerReadTicks += Stopwatch.GetTimestamp() - tContainer;
             return false;
         }
 
@@ -171,7 +171,7 @@ internal static class PngFastReader
         }
 
         long tTagStart = Stopwatch.GetTimestamp();
-        if (timing != null) timing.ContainerReadTicks += tTagStart - tContainer;
+        timing?.ContainerReadTicks += tTagStart - tContainer;
         long comfyBefore = timing?.ComfyParseTicks ?? 0;
 
         var format = Metadata.MetaFormat.Unknown;
@@ -332,7 +332,7 @@ internal static class PngFastReader
 
         if (timing != null)
         {
-            long tagElapsed = (Stopwatch.GetTimestamp() - tTagStart) - (timing.ComfyParseTicks - comfyBefore);
+            long tagElapsed = Stopwatch.GetTimestamp() - tTagStart - (timing.ComfyParseTicks - comfyBefore);
             if (tagElapsed > 0) timing.TagParseTicks += tagElapsed;
             if (format != Metadata.MetaFormat.Unknown) timing.DetectedFormat = format.ToString();
         }

@@ -61,7 +61,7 @@ var contentRoot = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwro
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
-    Args = hostArgs.ToArray(),
+    Args = [.. hostArgs],
     ContentRootPath = contentRoot
 });
 
@@ -71,10 +71,7 @@ builder.Logging.AddProvider(new SessionLoggerProvider(sessionLogWriter));
 
 builder.WebHost.UseStaticWebAssets();
 
-builder.Services.Configure<HostOptions>(options =>
-{
-    options.ShutdownTimeout = TimeSpan.FromSeconds(5);
-});
+builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(5));
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
@@ -251,10 +248,7 @@ app.Lifetime.ApplicationStopping.Register(() =>
     }
 });
 
-app.Lifetime.ApplicationStopped.Register(() =>
-{
-    dataStore.Close();
-});
+app.Lifetime.ApplicationStopped.Register(() => dataStore.Close());
 
 app.Run();
 
