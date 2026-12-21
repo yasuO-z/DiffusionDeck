@@ -109,7 +109,7 @@
         <MudButton OnClick="Cancel">@L["Common.Cancel"]</MudButton>
         <MudButton Variant="Variant.Filled"
                    Color="Color.Primary"
-                   Disabled="@(!_rows.Any(r => r.Selected))"
+                   Disabled="@(!_rows.Exists(r => r.Selected))"
                    StartIcon="@Icons.Material.Filled.Download"
                    OnClick="ImportSelected">
             @L.Format("Yaml.ImportSelected", ("count", _rows.Count(r => r.Selected)))

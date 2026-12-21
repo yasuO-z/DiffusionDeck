@@ -104,8 +104,8 @@ public class Filter
                             UseFolder ||
                             UseInAlbum ||
                             UseUnavailable ||
-                            NodeFilters != null && NodeFilters.Any(d => d.IsActive && (!string.IsNullOrWhiteSpace(d.Node) || !string.IsNullOrWhiteSpace(d.Property) || !string.IsNullOrWhiteSpace(d.Value))) ||
-                            AlbumIds != null && AlbumIds.Count > 0
+                            NodeFilters?.Any(d => d.IsActive && (!string.IsNullOrWhiteSpace(d.Node) || !string.IsNullOrWhiteSpace(d.Property) || !string.IsNullOrWhiteSpace(d.Value))) is true ||
+                            AlbumIds?.Count > 0
                             );
 
     public bool UseFolder => !string.IsNullOrEmpty(Folder);

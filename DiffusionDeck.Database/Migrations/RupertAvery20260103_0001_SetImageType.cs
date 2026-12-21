@@ -14,7 +14,7 @@ namespace DiffusionDeck.Database
         [Migrate(MigrationType.Post)]
         private string RupertAvery20260103_0001_SetImageType()
         {
-            Logger.Log($"Setting Image Type");
+            Logger.Log("Setting Image Type");
 
             return "UPDATE Image SET Type = 0";
 

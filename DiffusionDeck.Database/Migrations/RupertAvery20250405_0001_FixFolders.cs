@@ -43,7 +43,7 @@ namespace DiffusionDeck.Database
 
                 if (rootPaths.Any())
                 {
-                    var query =
+                    const string query =
                         "INSERT INTO Folder (ParentId, Path, Unavailable, Archived, IsRoot) VALUES (0, ?, 0, 0, 1) ON CONFLICT (Path) DO UPDATE SET IsRoot = 1 RETURNING Id";
 
                     foreach (var path in rootPaths)

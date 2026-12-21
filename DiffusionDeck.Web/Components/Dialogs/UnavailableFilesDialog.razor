@@ -21,7 +21,7 @@
                 <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Class="mb-1">
                     <MudText Typo="Typo.subtitle2">@L["Unavailable.RootFolders"]</MudText>
                     <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ToggleSelectAll">
-                        @(_folders.All(f => f.Selected) ? L["Common.DeselectAll"] : L["Common.SelectAll"])
+                        @(_folders.TrueForAll(f => f.Selected) ? L["Common.DeselectAll"] : L["Common.SelectAll"])
                     </MudButton>
                 </MudStack>
 
@@ -137,7 +137,7 @@
         <MudButton OnClick="Close" Disabled="_busy">@L["Common.Close"]</MudButton>
         <MudButton Variant="Variant.Filled"
                    Color="@(_action == UnavailableScanAction.RemoveFromDatabase ? Color.Error : Color.Primary)"
-                   Disabled="@(_busy || !_folders.Any(f => f.Selected))"
+                   Disabled="@(_busy || !_folders.Exists(f => f.Selected))"
                    StartIcon="@Icons.Material.Filled.Search"
                    OnClick="RunScanAsync">
             @L["Unavailable.ScanBtn"]
@@ -191,7 +191,7 @@
 
     private void ToggleSelectAll()
     {
-        var selectAll = !_folders.All(f => f.Selected);
+        var selectAll = !_folders.TrueForAll(f => f.Selected);
         foreach (var f in _folders)
         {
             f.Selected = selectAll;

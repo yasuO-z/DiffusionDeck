@@ -6,12 +6,10 @@ namespace DiffusionDeck.Database;
 
 public partial class DataStore
 {
-    private readonly object _lock = new();
-
-    public static int _instances;
-
+    private readonly Lock _lock = new();
 
     public string DatabasePath { get; }
+
     public bool RescanRequired { get; set; }
 
     private SQLiteConnection? _readOnlyConnection;

@@ -883,7 +883,7 @@
                                          title="Add to Album">
                                     @foreach (var album in _albums)
                                     {
-                                        var inAlbum = _selectedImageAlbums.Any(a => a.Id == album.Id);
+                                        var inAlbum = _selectedImageAlbums.Exists(a => a.Id == album.Id);
                                         <MudMenuItem OnClick="@(() => ToggleSelectedImageAlbum(album))">
                                             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1">
                                                 <MudIcon Icon="@(inAlbum ? Icons.Material.Filled.CheckBox : Icons.Material.Filled.CheckBoxOutlineBlank)"
@@ -1173,7 +1173,7 @@
     private List<DiffusionDeck.ComfyUI.Node> _selectedNodes = new();
 
     private bool ShowBulkBar => _selectedImageIds.Count > 1 || (_selectionViaCheckbox && _selectedImageIds.Count > 0);
-    private bool AllPageSelected => _images.Count > 0 && _images.All(i => _selectedImageIds.Contains(i.Id));
+    private bool AllPageSelected => _images.Count > 0 && _images.TrueForAll(i => _selectedImageIds.Contains(i.Id));
     private bool AllSelectedFavorite => _selectedImageIds.Count > 0 && _images.Where(i => _selectedImageIds.Contains(i.Id)).All(i => i.Favorite);
     private bool AllSelectedNsfw => _selectedImageIds.Count > 0 && _images.Where(i => _selectedImageIds.Contains(i.Id)).All(i => i.NSFW);
     private bool AllSelectedDeleted => _selectedImageIds.Count > 0 && _images.Where(i => _selectedImageIds.Contains(i.Id)).All(i => i.ForDeletion);
@@ -1428,7 +1428,7 @@
             }
             RefreshBulkCounts();
 
-            if (_selectedImage != null && _images.All(i => i.Id != _selectedImage.Id))
+            if (_selectedImage != null && _images.TrueForAll(i => i.Id != _selectedImage.Id))
             {
                 _selectedImage = null;
                 _selectedFileParams = null;
@@ -1454,7 +1454,7 @@
             .OrderBy(a => a.Order)
             .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (_selectedAlbumId.HasValue && _albums.All(a => a.Id != _selectedAlbumId.Value))
+        if (_selectedAlbumId.HasValue && _albums.TrueForAll(a => a.Id != _selectedAlbumId.Value))
         {
             _selectedAlbumId = null;
         }
@@ -1476,7 +1476,7 @@
             return null;
         }
 
-        if (_albums.Any(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
+        if (_albums.Exists(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
         {
             Snackbar.Add($"Album \"{name}\" already exists.", Severity.Warning);
             return null;
@@ -1523,7 +1523,7 @@
             return;
         }
 
-        if (_albums.Any(a => a.Id != album.Id && a.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)))
+        if (_albums.Exists(a => a.Id != album.Id && a.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)))
         {
             Snackbar.Add($"Album \"{newName}\" already exists.", Severity.Warning);
             return;
@@ -1583,7 +1583,7 @@
     private void ToggleSelectedImageAlbum(AlbumListItem album)
     {
         if (_selectedImage == null) return;
-        var exists = _selectedImageAlbums.Any(a => a.Id == album.Id);
+        var exists = _selectedImageAlbums.Exists(a => a.Id == album.Id);
         if (exists)
         {
             DataStore.RemoveImagesFromAlbum(album.Id, new[] { _selectedImage.Id });
@@ -1706,7 +1706,7 @@
             return;
         }
 
-        if (_tags.Any(t => t.Id != tag.Id && t.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)))
+        if (_tags.Exists(t => t.Id != tag.Id && t.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)))
         {
             Snackbar.Add($"Tag \"#{newName}\" already exists.", Severity.Warning);
             return;
@@ -1810,7 +1810,7 @@
     private void LoadSavedQueries()
     {
         _savedQueries = DataStore.GetQueries().ToList();
-        if (_activeQueryId.HasValue && _savedQueries.All(q => q.Id != _activeQueryId.Value))
+        if (_activeQueryId.HasValue && _savedQueries.TrueForAll(q => q.Id != _activeQueryId.Value))
         {
             _activeQueryId = null;
         }
@@ -1981,7 +1981,7 @@
         var comparison = v.Length > 80 ? NodeComparison.Contains : NodeComparison.Equals;
         var effectiveVal = v.Length > 80 ? v[..80] : v;
 
-        bool alreadyExists = existing.Any(nf =>
+        bool alreadyExists = existing.Exists(nf =>
             nf.IsActive &&
             nf.Operation == NodeOperation.INTERSECT &&
             string.Equals(nf.Node?.Trim() ?? "", n, StringComparison.OrdinalIgnoreCase) &&
@@ -3226,7 +3226,7 @@
         LoadFolderTree();
         RefreshUnavailableCount();
         RunQuery();
-        if (prevSelectedId.HasValue && _images.Any(i => i.Id == prevSelectedId.Value))
+        if (prevSelectedId.HasValue && _images.Exists(i => i.Id == prevSelectedId.Value))
         {
             LoadSelectedImageDetails(prevSelectedId.Value);
         }

@@ -340,7 +340,7 @@
             _totalUses = _prompts.Sum(p => (long)p.Usage);
             _promptPage = 1;
 
-            if (_selectedPrompt != null && _prompts.All(p => p.Prompt != _selectedPrompt.Prompt))
+            if (_selectedPrompt != null && _prompts.TrueForAll(p => p.Prompt != _selectedPrompt.Prompt))
             {
                 _selectedPrompt = null;
                 _matchingMedia.Clear();

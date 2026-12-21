@@ -618,7 +618,7 @@
                     || (m.Sha256?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
                     || (m.Civitai?.ModelName?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
                     || (m.Civitai?.BaseModel?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
-                    || (m.Civitai?.TrainedWords.Any(w => w.Contains(term, StringComparison.OrdinalIgnoreCase)) ?? false));
+                    || (m.Civitai?.TrainedWords.Exists(w => w.Contains(term, StringComparison.OrdinalIgnoreCase)) ?? false));
             }
             return q.ToList();
         }
