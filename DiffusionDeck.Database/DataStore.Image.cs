@@ -237,7 +237,7 @@ namespace DiffusionDeck.Database
                 }
 
                 values.Add(image.Path);
-                if (timing != null) timing.PrepareTicks += Stopwatch.GetTimestamp() - tBind;
+                timing?.PrepareTicks += Stopwatch.GetTimestamp() - tBind;
 
                 try
                 {
@@ -249,10 +249,10 @@ namespace DiffusionDeck.Database
                         if (ids.Count > 0)
                         {
                             image.Id = ids[0].Id;
-                            updated += 1;
+                            updated++;
                         }
                     }
-                    if (timing != null) timing.ImageUpdateSqlTicks += Stopwatch.GetTimestamp() - tSql;
+                    timing?.ImageUpdateSqlTicks += Stopwatch.GetTimestamp() - tSql;
                 }
                 catch (Exception e)
                 {
@@ -267,14 +267,14 @@ namespace DiffusionDeck.Database
 
             long tSampler = timing != null ? Stopwatch.GetTimestamp() : 0;
             QueryBuilder.RegisterSamplers(images.Select(i => i.Sampler));
-            if (timing != null) timing.RegisterSamplersTicks += Stopwatch.GetTimestamp() - tSampler;
+            timing?.RegisterSamplersTicks += Stopwatch.GetTimestamp() - tSampler;
 
             return updated;
         }
 
         public int AddImages(SQLiteConnection db, IEnumerable<Image> images, IEnumerable<string> includeProperties, Dictionary<string, Folder> folderCache, CancellationToken cancellationToken, DbWriteTiming? timing = null)
         {
-            var imageList = images as IReadOnlyList<Image> ?? images.ToList();
+            var imageList = images as IReadOnlyList<Image> ?? [.. images];
             if (imageList.Count == 0)
             {
                 return 0;
@@ -302,17 +302,14 @@ namespace DiffusionDeck.Database
                 nameof(Image.TouchedDate),
             };
 
-            exclude = exclude.Except(includeProperties).ToArray();
+            exclude = [.. exclude.Except(includeProperties)];
 
             var properties = typeof(Image).GetProperties().Where(p => !exclude.Contains(p.Name)).ToList();
             var fieldList = properties.Select(p => p.Name);
             var insertPrefix = $"INSERT INTO Image ({string.Join(", ", fieldList)}) VALUES ";
             var propertySet = $"({string.Join(",", properties.Select(_ => "?"))})";
 
-            if (timing != null)
-            {
-                timing.PrepareTicks += Stopwatch.GetTimestamp() - tPrepStart;
-            }
+            timing?.PrepareTicks += Stopwatch.GetTimestamp() - tPrepStart;
 
             foreach (var chunk in imageList.Chunk(250))
             {
@@ -360,12 +357,12 @@ namespace DiffusionDeck.Database
                     break;
                 }
 
-                query.Append(string.Join(", ", valueGroups));
+                query.AppendJoin(", ", valueGroups);
                 query.Append(" ON CONFLICT (Path) DO NOTHING RETURNING Id;");
 
                 if (timing != null)
                 {
-                    long prepElapsed = (Stopwatch.GetTimestamp() - tChunkPrep) - (timing.EnsureFolderTicks - chunkEnsureBefore);
+                    long prepElapsed = Stopwatch.GetTimestamp() - tChunkPrep - (timing.EnsureFolderTicks - chunkEnsureBefore);
                     if (prepElapsed > 0) timing.PrepareTicks += prepElapsed;
                 }
 
@@ -380,7 +377,7 @@ namespace DiffusionDeck.Database
                     {
                         returnIds = command.ExecuteQuery<ReturnId>();
                     }
-                    if (timing != null) timing.ImageInsertSqlTicks += Stopwatch.GetTimestamp() - tSql;
+                    timing?.ImageInsertSqlTicks += Stopwatch.GetTimestamp() - tSql;
 
                     for (int i = 0; i < valueGroups.Count && i < returnIds.Count; i++)
                     {
@@ -401,7 +398,7 @@ namespace DiffusionDeck.Database
 
             long tSampler = timing != null ? Stopwatch.GetTimestamp() : 0;
             QueryBuilder.RegisterSamplers(imageList.Select(i => i.Sampler));
-            if (timing != null) timing.RegisterSamplersTicks += Stopwatch.GetTimestamp() - tSampler;
+            timing?.RegisterSamplersTicks += Stopwatch.GetTimestamp() - tSampler;
 
             return added;
         }
@@ -499,7 +496,7 @@ namespace DiffusionDeck.Database
         {
             if (string.IsNullOrWhiteSpace(directoryPath))
             {
-                return new List<ImageFileState>();
+                return [];
             }
 
             var sep = System.IO.Path.DirectorySeparatorChar;
@@ -514,11 +511,10 @@ namespace DiffusionDeck.Database
 
             using var db = new SQLiteConnection(DatabasePath, SQLiteOpenFlags.ReadOnly | SQLiteOpenFlags.FullMutex);
             db.BusyTimeout = TimeSpan.FromSeconds(5.0);
-            return db.Query<ImageFileState>(
+            return [.. db.Query<ImageFileState>(
                 @"SELECT Id, FolderId, RootFolderId, Path, Unavailable, FileSize, ModifiedDate FROM Image WHERE Path LIKE ? ESCAPE '\'",
                 escapedPrefix)
-                .Where(i => i.Path.StartsWith(prefix, comparison))
-                .ToList();
+                .Where(i => i.Path.StartsWith(prefix, comparison))];
         }
     }
 }

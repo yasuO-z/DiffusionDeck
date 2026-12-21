@@ -9,99 +9,86 @@ namespace DiffusionDeck.Database;
 
 public static partial class QueryBuilder
 {
-    public static readonly Regex DayRegex =
-        new Regex("\\d+ day(?:s)? ago", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\d+ day(?:s)? ago", RegexOptions.IgnoreCase)]
+    public static partial Regex DayRegex();
 
-    public static readonly Regex MonthRegex =
-        new Regex("(?:a|1|2|3) week(?:s)? ago", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"(?:a|1|2|3) week(?:s)? ago", RegexOptions.IgnoreCase)]
+    public static partial Regex MonthRegex();
 
-    public static readonly Regex DateFormatRegex =
-        new Regex("\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}", RegexOptions.IgnoreCase)]
+    public static partial Regex DateFormatRegex();
 
-    private static readonly Regex AlbumRegex = new Regex("\\balbum:\\s*(?:\"(?<value>[^\"]+)\"|(?<value>\\S+))",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\balbum:\s*(?:""(?<value>[^""]+)""|(?<value>\S+))", RegexOptions.IgnoreCase)]
+    private static partial Regex AlbumRegex();
 
-    private static readonly Regex FolderRegex = new Regex("\\bfolder:\\s*(?:\"(?<value>[^\"]+)\"|(?<value>\\S+))",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bfolder:\s*(?:""(?<value>[^""]+)""|(?<value>\S+))", RegexOptions.IgnoreCase)]
+    private static partial Regex FolderRegex();
 
-    private static readonly Regex PathRegex =
-        new Regex(
-            "\\bpath:\\s*(?:(?<criteria>starts with|contains|ends with)\\s+)?(?:\"(?<value>[^\"]+)\"|(?<value>\\S+))",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bpath:\s*(?:(?<criteria>starts with|contains|ends with)\s+)?(?:""(?<value>[^""]+)""|(?<value>\S+))", RegexOptions.IgnoreCase)]
+    private static partial Regex PathRegex();
 
-    private static readonly Regex DateRegex = new Regex(
-        "\\bdate:\\s*(?:(?<prep1>between|before|since|from)\\s+)?(?<date1>today|yesterday|\\d+ day(?:s)? ago|(?:a|1|2|3) week(?:s)? ago|(?:a|\\d{1,2}) month(?:s)? ago|\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2})(?:\\s+(?<prep2>and|up to|to|-)\\s+(?<date2>today|yesterday|\\d+ day(?:s)? ago|(?:a|1|2|3) week(?:s)? ago|(?:a|\\d{1,2}) month(?:s)? ago|\\d{1,2}[-/]\\d{1,2}[-/]\\d{4}|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}))?\\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bdate:\s*(?:(?<prep1>between|before|since|from)\s+)?(?<date1>today|yesterday|\d+ day(?:s)? ago|(?:a|1|2|3) week(?:s)? ago|(?:a|\d{1,2}) month(?:s)? ago|\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2})(?:\s+(?<prep2>and|up to|to|-)\s+(?<date2>today|yesterday|\d+ day(?:s)? ago|(?:a|1|2|3) week(?:s)? ago|(?:a|\d{1,2}) month(?:s)? ago|\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}))?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex DateRegex();
 
-    private static readonly Regex SeedRegex = new Regex("\\bseed:\\s*(?<start>[0-9?*]+)(?:\\s*-\\s*(?<end>\\S+))?",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bseed:\s*(?<start>[0-9?*]+)(?:\s*-\s*(?<end>\S+))?", RegexOptions.IgnoreCase)]
+    private static partial Regex SeedRegex();
 
-    private static readonly Regex StepsRegex = new Regex("\\bsteps:\\s*(\\d+)(?:\\|(\\d+))*\\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bsteps:\s*(\d+)(?:\|(\d+))*\b", RegexOptions.IgnoreCase)]
+    private static partial Regex StepsRegex();
 
-    private static readonly Regex SamplerRegex = new Regex("\\bsampler:", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bsampler:", RegexOptions.IgnoreCase)]
+    private static partial Regex SamplerRegex();
 
-    private static readonly Regex ModelNameRegex = new Regex("\\bmodel:\\s*(?:\"(?<value>[^\"]+)\"|(?<value>\\S+))",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bmodel:\s*(?:""(?<value>[^""]+)""|(?<value>\S+))", RegexOptions.IgnoreCase)]
+    private static partial Regex ModelNameRegex();
 
-    private static readonly Regex ModelNameOrHashRegex =
-        new Regex("\\bmodel_or_hash:\\s*(?:\"(?<name>[^\"]*)\"\\|(?<hash>[0-9a-f]*))",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bmodel_or_hash:\s*(?:""(?<name>[^""]*)""\|(?<hash>[0-9a-f]*))", RegexOptions.IgnoreCase)]
+    private static partial Regex ModelNameOrHashRegex();
 
-    private static readonly Regex HashRegex =
-        new Regex("\\b(?:model_hash|model hash):\\s*([0-9a-f]+)(?:\\s*\\|\\s*([0-9a-f]+))*\\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\b(?:model_hash|model hash):\s*([0-9a-f]+)(?:\s*\|\s*([0-9a-f]+))*\b", RegexOptions.IgnoreCase)]
+    private static partial Regex HashRegex();
 
-    private static readonly Regex CfgRegex =
-        new Regex("\\b(?:cfg|cfg_scale|cfg scale):\\s*(\\d+(?:\\.\\d+)?)(?:\\s*\\|\\s*(\\d+(?:\\.\\d+)?))*\\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\b(?:cfg|cfg_scale|cfg scale):\s*(\d+(?:\.\d+)?)(?:\s*\|\s*(\d+(?:\.\d+)?))*\b", RegexOptions.IgnoreCase)]
+    private static partial Regex CfgRegex();
 
-    private static readonly Regex SizeRegex =
-        new Regex(
-            "\\bsize:\\s*((?<width>\\d+|\\?)\\s*x\\s*(?<height>\\d+|\\?)|(?<orientation>portrait|landscape|square)|(?<ratio>\\d+:\\d+))[\\b]?",
-            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    [GeneratedRegex(@"\bsize:\s*((?<width>\d+|\?)\s*x\s*(?<height>\d+|\?)|(?<orientation>portrait|landscape|square)|(?<ratio>\d+:\d+))[\b]?", RegexOptions.IgnoreCase)]
+    private static partial Regex SizeRegex();
 
-    private static readonly Regex NumericRegex = new Regex("\\d+");
+    [GeneratedRegex(@"\d+")]
+    private static partial Regex NumericRegex();
 
-    private static readonly Regex TypeRegex = new Regex("\\btype:\\s*(?<value>image|video)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\btype:\s*(?<value>image|video)", RegexOptions.IgnoreCase)]
+    private static partial Regex TypeRegex();
 
-    private static readonly Regex AestheticScoreRegex =
-        new Regex("\\baesthetic_score:\\s*(?<operator><|>|<=|>=|<>)?\\s*(?<value>\\d+(?:\\.\\d+)?)\\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\baesthetic_score:\s*(?<operator><|>|<=|>=|<>)?\s*(?<value>\d+(?:\.\d+)?)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex AestheticScoreRegex();
 
-    private static readonly Regex HypernetRegex = new Regex("\\bhypernet:\\s*(\\S+)(?:\\s*\\|\\s*(\\S+))*\\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bhypernet:\s*(\S+)(?:\s*\|\s*(\S+))*\b", RegexOptions.IgnoreCase)]
+    private static partial Regex HypernetRegex();
 
-    private static readonly Regex HypernetStrRegex =
-        new Regex("\\bhypernet strength:\\s*(?<operator><|>|<=|>=|<>)?\\s*(?<value>\\d+(?:\\.\\d+)?)\\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bhypernet strength:\s*(?<operator><|>|<=|>=|<>)?\s*(?<value>\d+(?:\.\d+)?)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex HypernetStrRegex();
 
-    private static readonly Regex RatingRegex =
-        new Regex("\\brating:\\s*(?:(?<value>none)|(?<operator><|>|<=|>=|<>)?\\s*(?<value>\\d+))\\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\brating:\s*(?:(?<value>none)|(?<operator><|>|<=|>=|<>)?\s*(?<value>\d+))\b", RegexOptions.IgnoreCase)]
+    private static partial Regex RatingRegex();
 
-    private static readonly Regex ForeDeletionRegex =
-        new Regex("\\b(?:for deletion|delete|to delete):\\s*(?<value>(?:true|false))?\\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\b(?:for deletion|delete|to delete):\s*(?<value>(?:true|false))?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ForeDeletionRegex();
 
-    private static readonly Regex FavoriteRegex = new Regex("\\b(?:favorite|fave):\\s*(?<value>(?:true|false))?\\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\b(?:favorite|fave):\s*(?<value>(?:true|false))?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex FavoriteRegex();
 
-    private static readonly Regex InAlbumRegex = new Regex("\\bin_album:\\s*(?<value>(?:true|false))?",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\bin_album:\s*(?<value>(?:true|false))?", RegexOptions.IgnoreCase)]
+    private static partial Regex InAlbumRegex();
 
-    private static readonly Regex NSFWRegex = new Regex("\\b(?:nsfw):\\s*(?<value>(?:true|false))?\\b",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\b(?:nsfw):\s*(?<value>(?:true|false))?", RegexOptions.IgnoreCase)]
+    private static partial Regex NSFWRegex();
 
-    private static readonly Regex NoMetadataRegex =
-        new Regex("\\b(?:nometa|nometadata):\\s*(?<value>(?:true|false))?\\b",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\b(?:nometa|nometadata):\s*(?<value>(?:true|false))?", RegexOptions.IgnoreCase)]
+    private static partial Regex NoMetadataRegex();
 
-    private static readonly Regex NegativePromptRegex =
-        new Regex("\\b(?:negative prompt|negative_prompt|negative):\\s*(?<value>.*)",
-            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    [GeneratedRegex(@"\b(?:negative prompt|negative_prompt|negative):\s*(?<value>.*)", RegexOptions.IgnoreCase)]
+    private static partial Regex NegativePromptRegex();
 
     private static readonly string[] DefaultSamplers =
     [
@@ -332,11 +319,11 @@ public static partial class QueryBuilder
 
     private static void ParseAlbum(ref string prompt, List<KeyValuePair<string, object?>> conditions, List<string> joins)
     {
-        var match = AlbumRegex.Match(prompt);
+        var match = AlbumRegex().Match(prompt);
 
         if (match.Success)
         {
-            prompt = AlbumRegex.Replace(prompt, String.Empty);
+            prompt = AlbumRegex().Replace(prompt, String.Empty);
 
             var value = match.Groups["value"].Value;
             conditions.Add(new KeyValuePair<string, object?>("(Album.Name = ?)", value));
@@ -348,11 +335,11 @@ public static partial class QueryBuilder
     private static void ParseFolder(ref string prompt, List<KeyValuePair<string, object?>> conditions,
         List<string> joins)
     {
-        var match = FolderRegex.Match(prompt);
+        var match = FolderRegex().Match(prompt);
 
         if (match.Success)
         {
-            prompt = FolderRegex.Replace(prompt, String.Empty);
+            prompt = FolderRegex().Replace(prompt, String.Empty);
 
             var value = match.Groups["value"].Value;
             conditions.Add(new KeyValuePair<string, object?>("(Folder.Path = ?)", value));
@@ -362,10 +349,10 @@ public static partial class QueryBuilder
 
     private static void ParsePath(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = PathRegex.Match(prompt);
+        var match = PathRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = PathRegex.Replace(prompt, String.Empty);
+            prompt = PathRegex().Replace(prompt, String.Empty);
 
             var value = match.Groups["value"].Value;
             if (match.Groups["criteria"].Success)
@@ -397,10 +384,10 @@ public static partial class QueryBuilder
 
     private static void ParseForDeletion(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = ForeDeletionRegex.Match(prompt);
+        var match = ForeDeletionRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = ForeDeletionRegex.Replace(prompt, String.Empty);
+            prompt = ForeDeletionRegex().Replace(prompt, String.Empty);
 
             var value = true;
 
@@ -416,10 +403,10 @@ public static partial class QueryBuilder
 
     private static void ParseNSFW(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = NSFWRegex.Match(prompt);
+        var match = NSFWRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = NSFWRegex.Replace(prompt, String.Empty);
+            prompt = NSFWRegex().Replace(prompt, String.Empty);
 
             var value = true;
 
@@ -442,10 +429,10 @@ public static partial class QueryBuilder
 
     private static void ParseInAlbum(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = InAlbumRegex.Match(prompt);
+        var match = InAlbumRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = InAlbumRegex.Replace(prompt, String.Empty);
+            prompt = InAlbumRegex().Replace(prompt, String.Empty);
 
             var value = true;
 
@@ -475,11 +462,11 @@ public static partial class QueryBuilder
 
     private static void ParseNoMetadata(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = NoMetadataRegex.Match(prompt);
+        var match = NoMetadataRegex().Match(prompt);
 
         if (match.Success)
         {
-            prompt = NoMetadataRegex.Replace(prompt, String.Empty);
+            prompt = NoMetadataRegex().Replace(prompt, String.Empty);
 
             var value = true;
 
@@ -494,10 +481,10 @@ public static partial class QueryBuilder
 
     private static void ParseFavorite(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = FavoriteRegex.Match(prompt);
+        var match = FavoriteRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = FavoriteRegex.Replace(prompt, String.Empty);
+            prompt = FavoriteRegex().Replace(prompt, String.Empty);
 
             var value = true;
 
@@ -513,10 +500,10 @@ public static partial class QueryBuilder
 
     private static void ParseHypernet(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = HypernetRegex.Match(prompt);
+        var match = HypernetRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = HypernetRegex.Replace(prompt, String.Empty);
+            prompt = HypernetRegex().Replace(prompt, String.Empty);
             var orConditions = new List<KeyValuePair<string, object?>>();
 
             for (var i = 1; i < match.Groups.Count; i++)
@@ -538,10 +525,10 @@ public static partial class QueryBuilder
 
     private static void ParseHypernetStrength(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = HypernetStrRegex.Match(prompt);
+        var match = HypernetStrRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = HypernetStrRegex.Replace(prompt, String.Empty);
+            prompt = HypernetStrRegex().Replace(prompt, String.Empty);
 
             var oper = "=";
 
@@ -559,10 +546,10 @@ public static partial class QueryBuilder
 
     private static void ParseAestheticScore(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = AestheticScoreRegex.Match(prompt);
+        var match = AestheticScoreRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = AestheticScoreRegex.Replace(prompt, String.Empty);
+            prompt = AestheticScoreRegex().Replace(prompt, String.Empty);
 
             var oper = "=";
 
@@ -579,10 +566,10 @@ public static partial class QueryBuilder
 
     private static void ParseRating(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = RatingRegex.Match(prompt);
+        var match = RatingRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = RatingRegex.Replace(prompt, String.Empty);
+            prompt = RatingRegex().Replace(prompt, String.Empty);
 
             var oper = "=";
 
@@ -608,10 +595,10 @@ public static partial class QueryBuilder
 
     private static void ParseNegativePrompt(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = NegativePromptRegex.Match(prompt);
+        var match = NegativePromptRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = NegativePromptRegex.Replace(prompt, String.Empty);
+            prompt = NegativePromptRegex().Replace(prompt, String.Empty);
 
             var value = match.Groups["value"].Value;
 
@@ -656,10 +643,10 @@ public static partial class QueryBuilder
 
     private static void ParseSize(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = SizeRegex.Match(prompt);
+        var match = SizeRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = SizeRegex.Replace(prompt, String.Empty);
+            prompt = SizeRegex().Replace(prompt, String.Empty);
 
             if (match.Groups["ratio"].Success)
             {
@@ -689,14 +676,14 @@ public static partial class QueryBuilder
             {
 
                 var height = match.Groups["height"].Value;
-                if (NumericRegex.IsMatch(height))
+                if (NumericRegex().IsMatch(height))
                 {
                     conditions.Add(new KeyValuePair<string, object?>("(Height = ?)",
                         int.Parse(height, CultureInfo.InvariantCulture)));
                 }
 
                 var width = match.Groups["width"].Value;
-                if (NumericRegex.IsMatch(width))
+                if (NumericRegex().IsMatch(width))
                 {
                     conditions.Add(new KeyValuePair<string, object?>("(Width = ?)",
                         int.Parse(width, CultureInfo.InvariantCulture)));
@@ -707,10 +694,10 @@ public static partial class QueryBuilder
 
     private static void ParseCFG(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = CfgRegex.Match(prompt);
+        var match = CfgRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = CfgRegex.Replace(prompt, String.Empty);
+            prompt = CfgRegex().Replace(prompt, String.Empty);
             var orConditions = new List<KeyValuePair<string, object?>>();
 
             for (var i = 1; i < match.Groups.Count; i++)
@@ -732,10 +719,10 @@ public static partial class QueryBuilder
 
     private static void ParseHash(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = HashRegex.Match(prompt);
+        var match = HashRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = HashRegex.Replace(prompt, String.Empty);
+            prompt = HashRegex().Replace(prompt, String.Empty);
             var orConditions = new List<KeyValuePair<string, object?>>();
 
             for (var i = 1; i < match.Groups.Count; i++)
@@ -756,10 +743,10 @@ public static partial class QueryBuilder
 
     private static void ParseModelName(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = ModelNameRegex.Match(prompt);
+        var match = ModelNameRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = ModelNameRegex.Replace(prompt, String.Empty);
+            prompt = ModelNameRegex().Replace(prompt, String.Empty);
             var orConditions = new List<KeyValuePair<string, object?>>();
 
             var names = match.Groups[1].Value.Split([','],
@@ -802,10 +789,10 @@ public static partial class QueryBuilder
 
     private static void ParseModelNameOrHash(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = ModelNameOrHashRegex.Match(prompt);
+        var match = ModelNameOrHashRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = ModelNameOrHashRegex.Replace(prompt, String.Empty);
+            prompt = ModelNameOrHashRegex().Replace(prompt, String.Empty);
             var orConditions = new List<KeyValuePair<string, object?>>();
 
             var name = match.Groups["name"].Value;
@@ -854,7 +841,7 @@ public static partial class QueryBuilder
 
     private static void ParseSampler(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = SamplerRegex.Match(prompt);
+        var match = SamplerRegex().Match(prompt);
         if (match.Success)
         {
             var start = match.Index;
@@ -986,10 +973,10 @@ public static partial class QueryBuilder
 
     private static void ParseSteps(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = StepsRegex.Match(prompt);
+        var match = StepsRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = StepsRegex.Replace(prompt, String.Empty);
+            prompt = StepsRegex().Replace(prompt, String.Empty);
 
             var orConditions = new List<KeyValuePair<string, object?>>();
 
@@ -1012,10 +999,10 @@ public static partial class QueryBuilder
 
     private static void ParseSeed(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = SeedRegex.Match(prompt);
+        var match = SeedRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = SeedRegex.Replace(prompt, String.Empty);
+            prompt = SeedRegex().Replace(prompt, String.Empty);
             if (match.Groups["end"].Success)
             {
                 conditions.Add(new KeyValuePair<string, object?>("(Seed BETWEEN ? AND ?)",
@@ -1043,10 +1030,10 @@ public static partial class QueryBuilder
 
     public static void ParseType(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = TypeRegex.Match(prompt);
+        var match = TypeRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = TypeRegex.Replace(prompt, String.Empty);
+            prompt = TypeRegex().Replace(prompt, String.Empty);
 
             var value = match.Groups["value"].Value;
 
@@ -1063,10 +1050,10 @@ public static partial class QueryBuilder
 
     private static void ParseDate(ref string prompt, List<KeyValuePair<string, object?>> conditions)
     {
-        var match = DateRegex.Match(prompt);
+        var match = DateRegex().Match(prompt);
         if (match.Success)
         {
-            prompt = DateRegex.Replace(prompt, String.Empty);
+            prompt = DateRegex().Replace(prompt, String.Empty);
 
             var date1 = match.Groups["date1"].Value;
             var date2 = match.Groups["date2"].Value;
@@ -1190,7 +1177,7 @@ public static partial class QueryBuilder
                 return DateTime.Now.Subtract(TimeSpan.FromDays(1));
             default:
                 var date = text.ToLower();
-                var dateMatch = DateFormatRegex.Match(date);
+                var dateMatch = DateFormatRegex().Match(date);
                 if (dateMatch.Success)
                 {
                     return DateTime.Parse(date);

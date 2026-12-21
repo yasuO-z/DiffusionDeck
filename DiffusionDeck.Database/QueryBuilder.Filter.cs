@@ -251,7 +251,7 @@ namespace DiffusionDeck.Database
         {
             if (filter.UseHyperNet)
             {
-                var match = HypernetRegex.Match("hypernet: " + filter.HyperNet);
+                var match = HypernetRegex().Match("hypernet: " + filter.HyperNet);
 
                 var orConditions = new List<KeyValuePair<string, object?>>();
 
@@ -512,7 +512,7 @@ namespace DiffusionDeck.Database
         {
             if (filter.UseModelHash)
             {
-                var match = HashRegex.Match("model_hash: " + filter.ModelHash);
+                var match = HashRegex().Match("model_hash: " + filter.ModelHash);
 
                 if (match.Success)
                 {
