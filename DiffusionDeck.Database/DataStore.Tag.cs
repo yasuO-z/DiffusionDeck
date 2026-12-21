@@ -15,7 +15,7 @@ namespace DiffusionDeck.Database
         {
             using var db = OpenConnection();
 
-            var query = $"SELECT Id, Name FROM Tag ORDER BY Name";
+            const string query = "SELECT Id, Name FROM Tag ORDER BY Name";
 
             var models = db.Query<Tag>(query);
 
@@ -99,7 +99,7 @@ namespace DiffusionDeck.Database
 
             db.Close();
 
-            return results.Select(d => d.TagId).ToList();
+            return results.ConvertAll(d => d.TagId);
         }
 
         public void AddImageTag(int id, int tagId)
@@ -169,7 +169,7 @@ namespace DiffusionDeck.Database
         public Dictionary<int, int> GetTagCountsForImages(IEnumerable<int> imageIds)
         {
             var idList = imageIds.Distinct().ToList();
-            if (idList.Count == 0) return new Dictionary<int, int>();
+            if (idList.Count == 0) return [];
 
             using var db = OpenConnection();
             var selectedIds = InsertIds(db, "SelectedTagCountIds", idList);

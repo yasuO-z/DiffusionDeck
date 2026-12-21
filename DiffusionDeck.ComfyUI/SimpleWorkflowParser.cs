@@ -15,8 +15,10 @@ public class SimpleWorkflowParser : IWorkflowParser
                 continue;
             }
 
-            var node = new Node();
-            node.Id = element.Name;
+            var node = new Node
+            {
+                Id = element.Name
+            };
 
             foreach (var props in element.Value.EnumerateObject())
             {

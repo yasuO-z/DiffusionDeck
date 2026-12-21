@@ -23,16 +23,20 @@ public static class ComfyUIQueryBuilder
             return c.Value switch
             {
                 IEnumerable<object> orConditions => orConditions.Select(o => o),
-                _ => new[] { c.Value }
+                _ => [c.Value]
             };
         }).Where(o => o != null);
 
         string? properties = null;
 
-        if (options.SearchNodes)
+        if (options.SearchNodes && options.ComfyQueryOptions.SearchProperties is { } searchProperties)
         {
-            var searchProperties = options.ComfyQueryOptions.SearchProperties;
-            properties = searchProperties != null && searchProperties.Any() ? string.Join(" OR ", searchProperties.Select(p => $"(cmfyp.Name = '{p}')")) : "";
+            List<string> propertyList = [.. searchProperties];
+            if (propertyList.Count > 0)
+            {
+                properties = string.Join(" OR ", propertyList.Select(_ => "(cmfyp.Name = ?)"));
+                bindings = propertyList.Cast<object>().Concat(bindings);
+            }
         }
 
         return (
@@ -63,8 +67,7 @@ public static class ComfyUIQueryBuilder
 
     public static bool IsEffectiveNodeFilter(NodeFilter? node)
     {
-        return node != null
-               && node.IsActive
+        return node?.IsActive is true
                && (!string.IsNullOrWhiteSpace(node.Node)
                    || !string.IsNullOrWhiteSpace(node.Property)
                    || !string.IsNullOrWhiteSpace(node.Value));
@@ -82,30 +85,30 @@ public static class ComfyUIQueryBuilder
 
         var index = 0;
 
-        foreach (var node in (filter.NodeFilters ?? Enumerable.Empty<NodeFilter>()).Where(IsEffectiveNodeFilter))
+        foreach (var node in (filter.NodeFilters ?? []).Where(IsEffectiveNodeFilter))
         {
-            var parsedNode = ParseNode(node);
+            var (localOperation, localQuery, localBindings) = ParseNode(node);
             if (index == 0)
             {
-                if (parsedNode.Operation == NodeOperation.EXCEPT)
+                if (localOperation == NodeOperation.EXCEPT)
                 {
-                    queries.Add($"SELECT Id FROM Image EXCEPT {parsedNode.Query}");
+                    queries.Add($"SELECT Id FROM Image EXCEPT {localQuery}");
                 }
                 else
                 {
-                    queries.Add(parsedNode.Query);
+                    queries.Add(localQuery);
                 }
             }
             else
             {
-                queries.Add($" {parsedNode.Operation} {parsedNode.Query}");
+                queries.Add($" {localOperation} {localQuery}");
             }
 
-            bindings.AddRange(parsedNode.Bindings);
+            bindings.AddRange(localBindings);
             index++;
         }
 
-        var query = string.Join("", queries);
+        var query = string.Concat(queries);
 
         return (query, bindings);
     }

@@ -9,7 +9,7 @@ public enum TagsMode
     OR
 }
 
-public class QueryOptions 
+public class QueryOptions
 {
     public QueryOptions()
     {

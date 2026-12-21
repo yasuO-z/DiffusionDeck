@@ -4,7 +4,7 @@ using DiffusionDeck.ComfyUI;
 
 namespace DiffusionDeck.IO
 {
-    public class MetadataScanner
+    public static class MetadataScanner
     {
         public static IEnumerable<string> GetFiles(string path, string extensions, bool recursive, HashSet<string> excludePaths, CancellationToken cancellationToken)
         {

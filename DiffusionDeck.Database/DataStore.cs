@@ -6,7 +6,8 @@ namespace DiffusionDeck.Database;
 
 public partial class DataStore
 {
-    private readonly object _lock = new object();
+    private readonly object _lock = new();
+
     public static int _instances;
 
 
@@ -21,8 +22,10 @@ public partial class DataStore
         {
             if (_readOnlyConnection == null)
             {
-                _readOnlyConnection = new SQLiteConnection(DatabasePath, SQLiteOpenFlags.ReadOnly | SQLiteOpenFlags.FullMutex);
-                _readOnlyConnection.BusyTimeout = TimeSpan.FromSeconds(5.0);
+                _readOnlyConnection = new SQLiteConnection(DatabasePath, SQLiteOpenFlags.ReadOnly | SQLiteOpenFlags.FullMutex)
+                {
+                    BusyTimeout = TimeSpan.FromSeconds(5.0)
+                };
                 _readOnlyConnection.Execute("pragma cache_size=-1000000");
             }
 
@@ -32,18 +35,17 @@ public partial class DataStore
 
     public SQLiteConnection OpenConnection()
     {
-        var db = new SQLiteConnection(DatabasePath, SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.Create | SQLiteOpenFlags.FullMutex, storeDateTimeAsTicks: true);
-        db.BusyTimeout = TimeSpan.FromSeconds(5.0);
+        var db = new SQLiteConnection(DatabasePath, SQLiteOpenFlags.ReadWrite | SQLiteOpenFlags.Create | SQLiteOpenFlags.FullMutex, storeDateTimeAsTicks: true)
+        {
+            BusyTimeout = TimeSpan.FromSeconds(5.0)
+        };
         db.ExecuteScalar<string>("PRAGMA synchronous=NORMAL;");
         db.ExecuteScalar<string>("PRAGMA temp_store=MEMORY;");
 #if DEBUG
         if (Debugger.IsAttached)
         {
             db.Trace = true;
-            db.Tracer = (args) =>
-            {
-                Debug.WriteLine(args);
-            };
+            db.Tracer = (args) => Debug.WriteLine(args);
         }
 #endif
         return db;
@@ -73,10 +75,7 @@ public partial class DataStore
             var handle = notify?.Invoke();
             try
             {
-                await Task.Run(() =>
-                {
-                    migrations.Update(MigrationType.Pre);
-                });
+                await Task.Run(() => migrations.Update(MigrationType.Pre));
             }
             finally
             {
@@ -189,10 +188,7 @@ public partial class DataStore
             var handle = notify?.Invoke();
             try
             {
-                await Task.Run(() =>
-                {
-                    migrations.Update(MigrationType.Post);
-                });
+                await Task.Run(() => migrations.Update(MigrationType.Post));
             }
             finally
             {
@@ -218,7 +214,7 @@ public partial class DataStore
 
     void CreateAlbumImageTable(SQLiteConnection db)
     {
-        var sql = @"
+        const string sql = @"
         CREATE TABLE IF NOT EXISTS ""AlbumImage""(
             ""AlbumId""   integer,
             ""ImageId""   integer,

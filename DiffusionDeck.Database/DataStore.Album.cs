@@ -86,7 +86,7 @@ namespace DiffusionDeck.Database
 
             command.ExecuteNonQuery();
 
-            var sql = "select last_insert_rowid();";
+            const string sql = "select last_insert_rowid();";
 
             command = db.CreateCommand(sql);
 
@@ -196,9 +196,7 @@ namespace DiffusionDeck.Database
                 var command = db.CreateCommand(query);
                 command.Bind("@AlbumId", albumId);
 
-                int affected = 0;
-
-                affected = command.ExecuteNonQuery();
+                int affected = command.ExecuteNonQuery();
 
                 return affected;
             }
@@ -214,7 +212,7 @@ namespace DiffusionDeck.Database
         public Dictionary<int, int> GetAlbumCountsForImages(IEnumerable<int> imageIds)
         {
             var idList = imageIds.Distinct().ToList();
-            if (idList.Count == 0) return new Dictionary<int, int>();
+            if (idList.Count == 0) return [];
 
             using var db = OpenConnection();
             var selectedIds = InsertIds(db, "SelectedAlbumCountIds", idList);

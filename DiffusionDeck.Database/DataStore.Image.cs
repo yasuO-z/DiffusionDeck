@@ -11,7 +11,7 @@ namespace DiffusionDeck.Database
     {
         public void RemoveImage(int id)
         {
-            RemoveImages(new[] { id });
+            RemoveImages([id]);
         }
 
         private string InsertIds(SQLiteConnection db, string table, IEnumerable<int> ids)
@@ -29,7 +29,7 @@ namespace DiffusionDeck.Database
             {
                 var insertQuery = new StringBuilder();
                 insertQuery.Append($"INSERT INTO {table} (Id) VALUES ");
-                insertQuery.Append(string.Join(",", chunk.Select(d => $"({d})")));
+                insertQuery.AppendJoin(",", chunk.Select(d => $"({d})"));
 
                 var insertCommand = db.CreateCommand(insertQuery.ToString());
                 insertCommand.ExecuteNonQuery();
@@ -181,7 +181,7 @@ namespace DiffusionDeck.Database
             };
 
 
-            exclude = exclude.Except(includeProperties).ToArray();
+            exclude = [.. exclude.Except(includeProperties)];
 
             var properties = typeof(Image).GetProperties().Where(p => !exclude.Contains(p.Name)).ToList();
 
@@ -202,10 +202,10 @@ namespace DiffusionDeck.Database
                 }
             }
 
-            query.Append(string.Join(", ", setList));
+            query.AppendJoin(", ", setList);
             query.Append(" WHERE Path = ? RETURNING Id;");
             var updateQuery = query.ToString();
-            if (timing != null) timing.PrepareTicks += Stopwatch.GetTimestamp() - tPrep0;
+            timing?.PrepareTicks += Stopwatch.GetTimestamp() - tPrep0;
 
             foreach (var image in images)
             {
@@ -216,8 +216,7 @@ namespace DiffusionDeck.Database
                 var dirName = Path.GetDirectoryName(image.Path);
                 var fileName = Path.GetFileName(image.Path);
 
-                int folderId = 0;
-                if (string.IsNullOrEmpty(dirName) || !EnsureFolderExists(db, dirName, folderCache, out folderId, timing))
+                if (string.IsNullOrEmpty(dirName) || !EnsureFolderExists(db, dirName, folderCache, out int folderId, timing))
                 {
                     Logger.Log($"Root folder not found for {dirName}");
                     image.HasError = true;

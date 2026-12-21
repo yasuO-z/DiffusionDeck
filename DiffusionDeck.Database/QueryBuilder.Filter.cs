@@ -71,7 +71,7 @@ namespace DiffusionDeck.Database
                     return c.Value switch
                     {
                         IEnumerable<object> orConditions => orConditions.Select(o => o),
-                        _ => new[] { c.Value }
+                        _ => [c.Value]
                     };
                 }).Where(o => o != null),
                 joins);
@@ -134,7 +134,7 @@ namespace DiffusionDeck.Database
                     return c.Value switch
                     {
                         IEnumerable<object> orConditions => orConditions.Select(o => o),
-                        _ => new[] { c.Value }
+                        _ => [c.Value]
                     };
                 }).Where(o => o != null),
                 joins);
@@ -288,7 +288,7 @@ namespace DiffusionDeck.Database
             {
                 if (filter.NoAestheticScore)
                 {
-                    conditions.Add(new KeyValuePair<string, object?>($"(AestheticScore IS NULL)", null));
+                    conditions.Add(new KeyValuePair<string, object?>("(AestheticScore IS NULL)", null));
                 }
                 else
                 {
@@ -308,7 +308,7 @@ namespace DiffusionDeck.Database
             {
                 if (filter.Unrated)
                 {
-                    conditions.Add(new KeyValuePair<string, object?>($"(Rating IS NULL)", null));
+                    conditions.Add(new KeyValuePair<string, object?>("(Rating IS NULL)", null));
                 }
                 else
                 {
@@ -459,7 +459,7 @@ namespace DiffusionDeck.Database
             if (orConditions.Count > 0)
             {
                 var keys = string.Join(" OR ", orConditions.Select(c => c.Key));
-                var values = orConditions.SelectMany(c => c.Value is IEnumerable<object> seq ? seq : new[] { c.Value });
+                var values = orConditions.SelectMany(c => c.Value is IEnumerable<object> seq ? seq : [c.Value]);
                 conditions.Add(new KeyValuePair<string, object?>($"({keys})", values));
             }
         }
@@ -541,7 +541,7 @@ namespace DiffusionDeck.Database
             {
                 var orConditions = new List<KeyValuePair<string, object?>>();
 
-                var names = filter.ModelName.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var names = filter.ModelName.Split([','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
                 foreach (var name in names)
                 {
@@ -554,7 +554,8 @@ namespace DiffusionDeck.Database
                                 orConditions.Add(new KeyValuePair<string, object?>("(ModelHash = ? COLLATE NOCASE)", model.Hash));
                                 if (!string.IsNullOrEmpty(model.SHA256))
                                 {
-                                    orConditions.Add(new KeyValuePair<string, object?>("(ModelHash = ? COLLATE NOCASE)", model.SHA256.Substring(0, 10)));
+                                    var shortHash = model.SHA256.Length > 10 ? model.SHA256[..10] : model.SHA256;
+                                    orConditions.Add(new KeyValuePair<string, object?>("(ModelHash = ? COLLATE NOCASE)", shortHash));
                                 }
                             }
                         }
@@ -566,7 +567,7 @@ namespace DiffusionDeck.Database
                     orConditions.Add(new KeyValuePair<string, object?>("(Model LIKE ?)", pattern));
                 }
 
-                if (orConditions.Any())
+                if (orConditions.Count > 0)
                 {
                     var keys = string.Join(" OR ", orConditions.Select(c => c.Key));
                     var values = orConditions.Select(c => c.Value);
@@ -580,7 +581,7 @@ namespace DiffusionDeck.Database
         {
             if (filter.UseSampler && !string.IsNullOrWhiteSpace(filter.Sampler))
             {
-                var samplerList = filter.Sampler.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var samplerList = filter.Sampler.Split([','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
                 var orConditions = new List<KeyValuePair<string, object?>>();
 

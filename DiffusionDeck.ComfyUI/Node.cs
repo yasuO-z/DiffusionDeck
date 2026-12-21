@@ -2,19 +2,14 @@ namespace DiffusionDeck.ComfyUI
 {
     public class Node
     {
-        private string _name = string.Empty;
         public int RefId { get; set; }
         public string Id { get; set; } = string.Empty;
 
-        public string Name
-        {
-            get => _name;
-            set => _name = value;
-        }
+        public string Name { get; set; } = string.Empty;
 
-        public string Label => _name.Replace("_", "__");
+        public string Label => Name.Replace("_", "__");
 
-        public List<Input> Inputs { get; set; } = new();
+        public List<Input> Inputs { get; set; } = [];
         public object? ImageRef { get; set; }
 
         public override int GetHashCode()

@@ -3,7 +3,7 @@ using System.IO;
 
 namespace DiffusionDeck.Common;
 
-public class SemanticVersionHelper
+public static class SemanticVersionHelper
 {
     public static SemanticVersion GetLocalVersion(string? path = null)
     {

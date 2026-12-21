@@ -33,13 +33,13 @@ namespace DiffusionDeck.Common
                     return true;
                 }
 
-                obj = default(T);
+                obj = default;
 
                 return false;
             }
             catch (Exception)
             {
-                obj = default(T);
+                obj = default;
 
                 return false;
             }

@@ -1,11 +1,12 @@
 using System;
 using System.IO;
+using System.Threading;
 
 namespace DiffusionDeck.Common;
 
-public class Logger
+public static class Logger
 {
-    private static readonly object _lock = new object();
+    private static readonly Lock _lock = new();
     private static string? _overrideLogPath;
     private static Action<string>? _externalSink;
 

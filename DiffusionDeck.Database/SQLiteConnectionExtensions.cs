@@ -9,7 +9,7 @@ public static class SQLiteConnectionExtensions
     {
         var result =
             db.ExecuteScalar<int>(
-                @"SELECT COUNT(1) FROM sqlite_master AS m JOIN pragma_table_info(m.name) AS p WHERE m.type = 'table' and m.name = ? and p.name = ?", tableName, columnName);
+                "SELECT COUNT(1) FROM sqlite_master AS m JOIN pragma_table_info(m.name) AS p WHERE m.type = 'table' and m.name = ? and p.name = ?", tableName, columnName);
 
         return result > 0;
     }
@@ -38,12 +38,12 @@ public static class SQLiteConnectionExtensions
             throw new ArgumentException("No valid column properties found in composite index expression.", nameof(property));
         }
 
-        return db.CreateIndex(map.TableName, colNames.ToArray(), unique);
+        return db.CreateIndex(map.TableName, [.. colNames], unique);
     }
 
     public static bool TableExist(this SQLiteConnection db, string name)
     {
-        var sql = $"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?;";
+        const string sql = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?;";
         var cmd = db.CreateCommand(sql, name);
         var result = cmd.ExecuteScalar<int>();
 

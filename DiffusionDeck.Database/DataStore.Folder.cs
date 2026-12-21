@@ -19,7 +19,7 @@ namespace DiffusionDeck.Database
         {
             using var db = OpenConnection();
 
-            var query = "UPDATE Folder SET Watched = ? WHERE Id = ?";
+            const string query = "UPDATE Folder SET Watched = ? WHERE Id = ?";
 
             lock (_lock)
             {
@@ -34,7 +34,7 @@ namespace DiffusionDeck.Database
         {
             using var db = OpenConnection();
 
-            var query = "UPDATE Folder SET Recursive = ? WHERE Id = ?";
+            const string query = "UPDATE Folder SET Recursive = ? WHERE Id = ?";
 
             lock (_lock)
             {
@@ -52,7 +52,7 @@ namespace DiffusionDeck.Database
 
             lock (_lock)
             {
-                id = db.ExecuteScalar<int>($"INSERT INTO Folder (ParentId, Path, ImageCount, ScannedDate, Unavailable, Archived, Excluded, IsRoot, Recursive, Watched) VALUES (0, ?, 0, NULL, 0, 0, 0, 1, ?, ?) ON CONFLICT (Path) DO UPDATE SET ParentId = 0, Excluded = 0, IsRoot = 1, Recursive = ?, Watched = ? RETURNING Id", path, recursive, watched, recursive, watched);
+                id = db.ExecuteScalar<int>("INSERT INTO Folder (ParentId, Path, ImageCount, ScannedDate, Unavailable, Archived, Excluded, IsRoot, Recursive, Watched) VALUES (0, ?, 0, NULL, 0, 0, 0, 1, ?, ?) ON CONFLICT (Path) DO UPDATE SET ParentId = 0, Excluded = 0, IsRoot = 1, Recursive = ?, Watched = ? RETURNING Id", path, recursive, watched, recursive, watched);
             }
 
             db.Close();
@@ -149,7 +149,7 @@ namespace DiffusionDeck.Database
                     folder.Unavailable = false;
                 }
                 folderId = folder.Id;
-                if (timing != null) timing.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
+                timing?.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
                 return true;
             }
 
@@ -169,7 +169,7 @@ namespace DiffusionDeck.Database
             if (root == null)
             {
                 folderId = -1;
-                if (timing != null) timing.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
+                timing?.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
                 return false;
             }
 
@@ -179,7 +179,7 @@ namespace DiffusionDeck.Database
             if (normalizedPath.Equals(current, pathComparison))
             {
                 folderId = root.Id;
-                if (timing != null) timing.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
+                timing?.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
                 return true;
             }
 
@@ -214,10 +214,7 @@ namespace DiffusionDeck.Database
                     {
                         id = db.ExecuteScalar<int>("INSERT INTO Folder (ParentId, Path, Unavailable, Archived, Excluded, IsRoot) VALUES (?, ?, 0, 0, 0, 0) RETURNING Id", currentParentId, current);
                     }
-                    if (folderCache != null)
-                    {
-                        folderCache[current] = new Folder() { Id = id, ParentId = currentParentId, Path = current };
-                    }
+                    folderCache?[current] = new Folder() { Id = id, ParentId = currentParentId, Path = current };
                     currentParentId = id;
                 }
 
@@ -225,7 +222,7 @@ namespace DiffusionDeck.Database
             } while (nextSeparator > 0);
 
             folderId = currentParentId;
-            if (timing != null) timing.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
+            timing?.EnsureFolderTicks += Stopwatch.GetTimestamp() - tStart;
 
             return true;
         }
@@ -370,8 +367,7 @@ namespace DiffusionDeck.Database
             {
                 var allFolders = db.Query<Folder>($"SELECT {FolderColumns} FROM Folder");
                 var targetRoots = allFolders
-                    .Where(f => f.IsRoot && !string.IsNullOrWhiteSpace(f.Path) && Directory.Exists(f.Path))
-                    .Where(f => filterIds == null || filterIds.Count == 0 || filterIds.Contains(f.Id))
+                    .Where(f => f.IsRoot && !string.IsNullOrWhiteSpace(f.Path) && Directory.Exists(f.Path) && (filterIds == null || filterIds.Count == 0 || filterIds.Contains(f.Id)))
                     .Select(f => f.Path.TrimEnd(sep))
                     .ToList();
 
@@ -446,7 +442,7 @@ namespace DiffusionDeck.Database
                 deleteSubFolderCommand.Bind("@Id", id);
                 deleteSubFolderCommand.ExecuteNonQuery();
 
-                var deleteFolderQuery = "DELETE FROM Folder WHERE Id = @Id";
+                const string deleteFolderQuery = "DELETE FROM Folder WHERE Id = @Id";
                 var deleteFolderCommand = db.CreateCommand(deleteFolderQuery);
                 deleteFolderCommand.Bind("@Id", id);
                 deleteFolderCommand.ExecuteNonQuery();

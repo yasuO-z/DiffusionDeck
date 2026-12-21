@@ -5,7 +5,7 @@ using SkiaSharp;
 
 namespace DiffusionDeck.IO
 {
-    public class StealthPng
+    public static class StealthPng
     {
         private enum StealthMode : byte
         {

@@ -8,9 +8,10 @@ namespace DiffusionDeck.Common;
 /// A class for parsing and comparing semantic versions
 /// </summary>
 
-public class SemanticVersion : IComparable<SemanticVersion>
+public partial class SemanticVersion : IComparable<SemanticVersion>
 {
-    private static Regex versionRegex = new Regex("v?(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<build>\\d+))?");
+    [GeneratedRegex(@"v?(?<major>\d+)\.(?<minor>\d+)(?:\.(?<build>\d+))?")]
+    private static partial Regex VersionRegex();
 
     public int Major { get; set; }
 
@@ -20,19 +21,19 @@ public class SemanticVersion : IComparable<SemanticVersion>
 
     public static bool IsSemanticVersion(string text)
     {
-        return versionRegex.IsMatch(text);
+        return VersionRegex().IsMatch(text);
     }
 
     public static SemanticVersion Parse(string text)
     {
-        var match = versionRegex.Match(text);
+        var match = VersionRegex().Match(text);
 
         var version = new SemanticVersion()
         {
             Major = int.Parse(match.Groups["major"].Value),
             Minor = int.Parse(match.Groups["minor"].Value)
         };
-        
+
         if (match.Groups["build"].Success)
         {
             version.Build = int.Parse(match.Groups["build"].Value);
@@ -49,8 +50,8 @@ public class SemanticVersion : IComparable<SemanticVersion>
             return false;
         }
 
-        var match = versionRegex.Match(text);
-       
+        var match = VersionRegex().Match(text);
+
         if (match.Success)
         {
             version = new SemanticVersion()

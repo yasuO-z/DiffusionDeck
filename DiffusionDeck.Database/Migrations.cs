@@ -31,12 +31,12 @@ public partial class Migrations
 
         var migrations = methods.Where(m => m.GetCustomAttributes<MigrateAttribute>().Any(a => a.MigrationType == migrationType));
 
-        return migrations.Where(m => !existingMigrations.Select(p => p.Name).Contains(m.Name)).OrderBy(m => m.Name).ToList();
+        return [.. migrations.Where(m => !existingMigrations.Select(p => p.Name).Contains(m.Name)).OrderBy(m => m.Name)];
     }
 
     public bool RequiresMigration(MigrationType migrationType)
     {
-        return GetMigrations(migrationType).Any();
+        return GetMigrations(migrationType).Count > 0;
     }
 
     public void Update(MigrationType migrationType)
@@ -45,7 +45,7 @@ public partial class Migrations
 
         try
         {
-            if (newMigrations.Any())
+            if (newMigrations.Count > 0)
             {
                 //Logger.Log("Backing up database prior to migrations");
 
@@ -73,7 +73,7 @@ public partial class Migrations
                             _db.BeginTransaction();
                         }
 
-                        var statements = sql.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+                        var statements = sql.Split([';'], StringSplitOptions.RemoveEmptyEntries);
 
                         foreach (var statement in statements)
                         {

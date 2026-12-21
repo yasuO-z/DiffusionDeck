@@ -14,7 +14,7 @@ namespace DiffusionDeck.Database
         {
             using var db = OpenConnection();
 
-            var query = "UPDATE Image SET ForDeletion = @ForDeletion, TouchedDate = @Date WHERE Id = @Id";
+            const string query = "UPDATE Image SET ForDeletion = @ForDeletion, TouchedDate = @Date WHERE Id = @Id";
 
             var command = db.CreateCommand(query);
 
@@ -37,7 +37,7 @@ namespace DiffusionDeck.Database
 
             InsertIds(db, "MarkedIds", idList);
 
-            var query = "UPDATE Image SET ForDeletion = @ForDeletion, TouchedDate = @Date WHERE Id IN (SELECT Id FROM MarkedIds)";
+            const string query = "UPDATE Image SET ForDeletion = @ForDeletion, TouchedDate = @Date WHERE Id IN (SELECT Id FROM MarkedIds)";
             var command = db.CreateCommand(query);
             command.Bind("@ForDeletion", forDeletion);
             command.Bind("@Date", DateTime.Now);
@@ -52,7 +52,7 @@ namespace DiffusionDeck.Database
         {
             using var db = OpenConnection();
 
-            var query = "UPDATE Image SET Favorite = @Favorite, TouchedDate = @Date WHERE Id = @Id";
+            const string query = "UPDATE Image SET Favorite = @Favorite, TouchedDate = @Date WHERE Id = @Id";
 
             var command = db.CreateCommand(query);
 
@@ -76,7 +76,7 @@ namespace DiffusionDeck.Database
 
             InsertIds(db, "MarkedIds", idList);
 
-            var query = "UPDATE Image SET Favorite = @Favorite, TouchedDate = @Date WHERE Id IN (SELECT Id FROM MarkedIds)";
+            const string query = "UPDATE Image SET Favorite = @Favorite, TouchedDate = @Date WHERE Id IN (SELECT Id FROM MarkedIds)";
             var command = db.CreateCommand(query);
             command.Bind("@Favorite", favorite);
             command.Bind("@Date", DateTime.Now);
@@ -91,7 +91,7 @@ namespace DiffusionDeck.Database
         {
             using var db = OpenConnection();
 
-            var query = "UPDATE Image SET NSFW = @NSFW, TouchedDate = @Date WHERE Id = @Id";
+            const string query = "UPDATE Image SET NSFW = @NSFW, TouchedDate = @Date WHERE Id = @Id";
 
             var command = db.CreateCommand(query);
 
@@ -133,7 +133,7 @@ namespace DiffusionDeck.Database
         {
             using var db = OpenConnection();
 
-            var query = "UPDATE Image SET Rating = @Rating, TouchedDate = @Date WHERE Id = @Id";
+            const string query = "UPDATE Image SET Rating = @Rating, TouchedDate = @Date WHERE Id = @Id";
 
             var command = db.CreateCommand(query);
 
@@ -156,7 +156,7 @@ namespace DiffusionDeck.Database
 
             InsertIds(db, "MarkedIds", idList);
 
-            var query = $"UPDATE Image SET Rating = @Rating, TouchedDate = @Date WHERE Id IN (SELECT Id FROM MarkedIds)";
+            const string query = "UPDATE Image SET Rating = @Rating, TouchedDate = @Date WHERE Id IN (SELECT Id FROM MarkedIds)";
             var command = db.CreateCommand(query);
             command.Bind("@Rating", rating);
             command.Bind("@Date", DateTime.Now);
@@ -171,7 +171,7 @@ namespace DiffusionDeck.Database
         {
             using var db = OpenConnection();
 
-            var query = "SELECT Id, Path FROM Image WHERE Unavailable = ?";
+            const string query = "SELECT Id, Path FROM Image WHERE Unavailable = ?";
 
             var images = db.Query<ImagePath>(query, unavailable ? 1 : 0);
 
@@ -198,7 +198,7 @@ namespace DiffusionDeck.Database
 
             InsertIds(db, "UnavailableIds", idList);
 
-            var query = "UPDATE Image SET Unavailable = @Unavailable WHERE Id IN (SELECT Id FROM UnavailableIds)";
+            const string query = "UPDATE Image SET Unavailable = @Unavailable WHERE Id IN (SELECT Id FROM UnavailableIds)";
             var command = db.CreateCommand(query);
             command.Bind("@Unavailable", unavailable);
 
@@ -234,7 +234,7 @@ namespace DiffusionDeck.Database
 
         private void AddNodesInternal(SQLiteConnection db, IEnumerable<ComfyUINode> nodes, DbWriteTiming? timing = null)
         {
-            var nodeList = nodes as IReadOnlyList<ComfyUINode> ?? nodes.ToList();
+            var nodeList = nodes as IReadOnlyList<ComfyUINode> ?? [.. nodes];
             if (nodeList.Count == 0)
             {
                 return;
@@ -273,7 +273,7 @@ namespace DiffusionDeck.Database
                     nodeChunk[i].RefId = nodeIds[i].Id;
                 }
             }
-            if (timing != null) timing.NodeInsertTicks += Stopwatch.GetTimestamp() - tNodeStart;
+            timing?.NodeInsertTicks += Stopwatch.GetTimestamp() - tNodeStart;
 
             long tPropStart = timing != null ? Stopwatch.GetTimestamp() : 0;
             var fullChunkValues = new object[NodePropertyChunkSize * 3];
@@ -324,7 +324,7 @@ namespace DiffusionDeck.Database
                 if (timing != null) timing.NodePropertyChunks++;
             }
 
-            if (timing != null) timing.NodePropertyInsertTicks += Stopwatch.GetTimestamp() - tPropStart;
+            timing?.NodePropertyInsertTicks += Stopwatch.GetTimestamp() - tPropStart;
         }
 
         public class ReturnId
@@ -356,12 +356,12 @@ namespace DiffusionDeck.Database
 
             var delNodeQuery = $"DELETE FROM {nameof(Node)} WHERE ImageId IN (SELECT Id FROM DeletedIds)";
             var delNodeCommand = db.CreateCommand(delNodeQuery);
-            
+
             lock (_lock)
             {
                 delNodeCommand.ExecuteNonQuery();
             }
-            if (timing != null) timing.NodeDeleteTicks += Stopwatch.GetTimestamp() - tDelStart;
+            timing?.NodeDeleteTicks += Stopwatch.GetTimestamp() - tDelStart;
         }
 
         public List<string> GetDistinctNodeNames(int limit = 500)
@@ -452,7 +452,7 @@ namespace DiffusionDeck.Database
             args.Add(limit);
 
             var sql = $"SELECT np.Value FROM NodeProperty np INNER JOIN Node n ON n.Id = np.NodeId WHERE {string.Join(" AND ", whereParts)} GROUP BY np.Value ORDER BY COUNT(*) DESC, np.Value ASC LIMIT ?";
-            return db.QueryScalars<string>(sql, args.ToArray());
+            return db.QueryScalars<string>(sql, [.. args]);
         }
     }
 }

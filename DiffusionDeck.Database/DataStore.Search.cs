@@ -84,17 +84,16 @@ ORDER BY ImageCount DESC");
 
             db.Close();
 
-            return metaRows.Concat(comfyRows)
+            return [.. metaRows.Concat(comfyRows)
                 .OrderByDescending(m => m.ImageCount)
-                .ThenBy(m => m.Name ?? m.Hash, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+                .ThenBy(m => m.Name ?? m.Hash, StringComparer.OrdinalIgnoreCase)];
         }
 
         public int GetTotal()
         {
             using var db = OpenConnection();
 
-            var query = "SELECT COUNT(*) FROM Image";
+            const string query = "SELECT COUNT(*) FROM Image";
 
             var count = db.ExecuteScalar<int>(query + GetInitialWhereClause());
 
@@ -129,7 +128,7 @@ ORDER BY ImageCount DESC");
 
             var whereExpression = string.Join(" AND ", whereClauses);
 
-            return whereClauses.Any() ? $" WHERE {whereExpression}" : "";
+            return whereClauses.Count > 0 ? $" WHERE {whereExpression}" : "";
         }
 
         public CountSize CountAndFileSizeEx(QueryOptions options)
@@ -144,27 +143,23 @@ ORDER BY ImageCount DESC");
 
             var where = whereClause.Length > 0 ? $"WHERE {whereClause}" : "";
 
-            var countSize = db.Query<CountSize>($"SELECT COUNT(*) AS Total, COALESCE(SUM(FileSize), 0) AS Size FROM Image main {join} {where}", q.Bindings.ToArray());
+            var countSize = db.Query<CountSize>($"SELECT COUNT(*) AS Total, COALESCE(SUM(FileSize), 0) AS Size FROM Image main {join} {where}", [.. q.Bindings]);
 
             return countSize[0];
         }
-        
+
         public Image GetImage(int id)
         {
             var db = OpenReadonlyConnection();
 
-            var image = db.FindWithQuery<Image>($"SELECT Image.* FROM Image WHERE Id = ?", id);
-
-            return image;
+            return db.FindWithQuery<Image>("SELECT Image.* FROM Image WHERE Id = ?", id);
         }
 
         public IEnumerable<Album> GetImageAlbums(int id)
         {
             var db = OpenReadonlyConnection();
 
-            var albums = db.Query<Album>($"SELECT Album.* FROM Image INNER JOIN AlbumImage ON AlbumImage.ImageId = Image.Id INNER JOIN Album ON AlbumImage.AlbumId = Album.Id WHERE Image.Id = ?", id);
-
-            return albums;
+            return db.Query<Album>("SELECT Album.* FROM Image INNER JOIN AlbumImage ON AlbumImage.ImageId = Image.Id INNER JOIN Album ON AlbumImage.AlbumId = Album.Id WHERE Image.Id = ?", id);
         }
 
         public IEnumerable<Album> GetImageAlbums(IEnumerable<int> ids)
@@ -175,9 +170,7 @@ ORDER BY ImageCount DESC");
             {
                 InsertIds(db, "SelectedIds", ids);
 
-                var albums = db.Query<Album>($"SELECT DISTINCT Album.* FROM Image INNER JOIN AlbumImage ON AlbumImage.ImageId = Image.Id INNER JOIN Album ON AlbumImage.AlbumId = Album.Id WHERE Image.Id IN (SELECT Id FROM SelectedIds)");
-
-                return albums;
+                return db.Query<Album>("SELECT DISTINCT Album.* FROM Image INNER JOIN AlbumImage ON AlbumImage.ImageId = Image.Id INNER JOIN Album ON AlbumImage.AlbumId = Album.Id WHERE Image.Id IN (SELECT Id FROM SelectedIds)");
             }
         }
 
@@ -202,12 +195,12 @@ ORDER BY ImageCount DESC");
             if (paging != null)
             {
                 page = " LIMIT ? OFFSET ?";
-                bindings = bindings.Concat(new object[] { paging.PageSize, paging.Offset });
+                bindings = bindings.Concat([paging.PageSize, paging.Offset]);
             }
 
             var (sortField, sortDir) = sorting;
 
-            var images = db.Query<ImageView>($"SELECT main.Id, Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {join} {where} ORDER BY {sortField} {sortDir} {page}", bindings.ToArray());
+            var images = db.Query<ImageView>($"SELECT main.Id, Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {join} {where} ORDER BY {sortField} {sortDir} {page}", [.. bindings]);
 
             foreach (var image in images)
             {
@@ -236,12 +229,12 @@ ORDER BY ImageCount DESC");
             if (paging != null)
             {
                 page = " LIMIT ? OFFSET ?";
-                bindings = bindings.Concat(new object[] { paging.PageSize, paging.Offset });
+                bindings = bindings.Concat([paging.PageSize, paging.Offset]);
             }
 
             var (sortField, sortDir) = sorting;
 
-            var images = db.Query<ImageView>($"SELECT main.Id, Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {join} {where} ORDER BY {sortField} {sortDir} {page}", bindings.ToArray());
+            var images = db.Query<ImageView>($"SELECT main.Id, Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {join} {where} ORDER BY {sortField} {sortDir} {page}", [.. bindings]);
 
             foreach (var image in images)
             {
@@ -267,7 +260,7 @@ ORDER BY ImageCount DESC");
             return string.Join(" AND ", clauses);
         }
 
-        private static readonly string ComfyPromptPropertyFilterSql =
+        private const string ComfyPromptPropertyFilterSql =
             "LOWER(np.Name) IN ('text', 'prompt', 'positive', 'negative', 'text_g', 'text_l', 'text_positive', 'text_negative', 'clip_l', 't5xxl')";
 
         public List<UsedPrompt> GetPromptStats(
@@ -325,7 +318,7 @@ WHERE {string.Join(" AND ", whereParts)}
 GROUP BY TRIM(np.Value)
 ORDER BY Usage DESC";
 
-                rows = db.Query<UsedPrompt>(sql, bindings.ToArray());
+                rows = db.Query<UsedPrompt>(sql, [.. bindings]);
             }
             else
             {
@@ -365,16 +358,14 @@ WHERE {string.Join(" AND ", whereParts)}
 GROUP BY TRIM({col})
 ORDER BY Usage DESC";
 
-                rows = db.Query<UsedPrompt>(sql, bindings.ToArray());
+                rows = db.Query<UsedPrompt>(sql, [.. bindings]);
             }
 
             db.Close();
 
             if (!string.IsNullOrEmpty(trimmed) && fullText && distance > 0)
             {
-                rows = rows
-                    .Where(r => !string.IsNullOrEmpty(r.Prompt) && ComputePromptDistance(trimmed, r.Prompt) <= distance)
-                    .ToList();
+                rows = [.. rows.Where(r => !string.IsNullOrEmpty(r.Prompt) && ComputePromptDistance(trimmed, r.Prompt) <= distance)];
             }
 
             return rows;

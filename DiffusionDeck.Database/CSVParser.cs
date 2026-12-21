@@ -1,6 +1,6 @@
 ﻿namespace DiffusionDeck.Database;
 
-public class CSVParser
+public static class CSVParser
 {
     public static ICollection<string> Parse(string text)
     {
@@ -17,7 +17,7 @@ public class CSVParser
                 case ',':
                     if (state == 0)
                     {
-                        result.Add(span.Slice(start, i - start).ToString().Replace("\"\"","\""));
+                        result.Add(span[start..i].ToString().Replace("\"\"","\""));
                         start = i + 1;
                     }
                     else if (state == 2)
@@ -47,7 +47,7 @@ public class CSVParser
         {
             if (state == 0 || state == 1)
             {
-                result.Add(span.Slice(start, i - start).ToString().Replace("\"\"", "\""));
+                result.Add(span[start..i].ToString().Replace("\"\"", "\""));
             }
             else if (state == 2)
             {

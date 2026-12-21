@@ -104,7 +104,7 @@ public static partial class QueryBuilder
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly string[] DefaultSamplers =
-    {
+    [
         "Euler a", "Euler", "LMS", "Heun", "DPM2", "DPM2 a",
         "DPM++ 2S a", "DPM++ 2M", "DPM++ SDE", "DPM fast", "DPM adaptive",
         "LMS Karras", "DPM2 Karras", "DPM2 a Karras",
@@ -118,21 +118,20 @@ public static partial class QueryBuilder
         "DPM++ 2M SDE", "DPM++ 2M SDE Karras", "DPM++ 2M SDE Heun", "DPM++ 2M SDE Heun Karras",
         "DPM++ 2M SDE Exponential", "DPM++ 3M SDE", "DPM++ 3M SDE Karras", "DPM++ 3M SDE Exponential",
         "Euler Dy", "Euler SMEA Dy", "UniPC", "LCM", "Restart"
-    };
+    ];
 
-    private static readonly object SamplerLock = new();
+    private static readonly Lock SamplerLock = new();
     private static readonly HashSet<string> KnownSamplers = new(DefaultSamplers, StringComparer.OrdinalIgnoreCase);
     private static volatile string[] _normalizedSamplers = BuildNormalizedSamplers(KnownSamplers);
 
     public static IReadOnlyList<string> Samplers => _normalizedSamplers;
 
     private static string[] BuildNormalizedSamplers(IEnumerable<string> samplers) =>
-        samplers
+        [.. samplers
             .Select(s => s.Trim())
             .Where(s => s.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(s => s.Length)
-            .ToArray();
+            .OrderByDescending(s => s.Length)];
 
     public static void SetDatabaseSamplers(IEnumerable<string?>? samplers)
     {
@@ -214,7 +213,7 @@ public static partial class QueryBuilder
                     return c.Value switch
                     {
                         IEnumerable<object> orConditions => orConditions.Select(o => o),
-                        _ => new[] { c.Value }
+                        _ => [c.Value]
                     };
                 }).Where(o => o != null),
                 joins
@@ -264,7 +263,7 @@ public static partial class QueryBuilder
                     return c.Value switch
                     {
                         IEnumerable<object> orConditions => orConditions.Select(o => o),
-                        _ => new[] { c.Value }
+                        _ => [c.Value]
                     };
                 }).Where(o => o != null),
                 joins,
@@ -323,7 +322,7 @@ public static partial class QueryBuilder
                     return c.Value switch
                     {
                         IEnumerable<object> orConditions => orConditions.Select(o => o),
-                        _ => new[] { c.Value }
+                        _ => [c.Value]
                     };
                 }).Where(o => o != null),
                 joins,
@@ -407,7 +406,7 @@ public static partial class QueryBuilder
 
             if (match.Groups["value"].Success)
             {
-                value = match.Groups["value"].Value.ToLower() == "true";
+                value = string.Equals(match.Groups["value"].Value, "true", StringComparison.OrdinalIgnoreCase);
             }
 
             conditions.Add(new KeyValuePair<string, object?>("(ForDeletion = ?)", value));
@@ -426,7 +425,7 @@ public static partial class QueryBuilder
 
             if (match.Groups["value"].Success)
             {
-                value = match.Groups["value"].Value.ToLower() == "true";
+                value = string.Equals(match.Groups["value"].Value, "true", StringComparison.OrdinalIgnoreCase);
             }
 
             conditions.Add(new KeyValuePair<string, object?>("(NSFW = ?)", value));
@@ -452,7 +451,7 @@ public static partial class QueryBuilder
 
             if (match.Groups["value"].Success)
             {
-                value = match.Groups["value"].Value.ToLower() == "true";
+                value = string.Equals(match.Groups["value"].Value, "true", StringComparison.OrdinalIgnoreCase);
             }
 
             if (value)
@@ -486,7 +485,7 @@ public static partial class QueryBuilder
 
             if (match.Groups["value"].Success)
             {
-                value = match.Groups["value"].Value.ToLower() == "true";
+                value = string.Equals(match.Groups["value"].Value, "true", StringComparison.OrdinalIgnoreCase);
             }
 
             conditions.Add(new KeyValuePair<string, object?>("(NoMetadata = ?)", value));
@@ -504,7 +503,7 @@ public static partial class QueryBuilder
 
             if (match.Groups["value"].Success)
             {
-                value = match.Groups["value"].Value.ToLower() == "true";
+                value = string.Equals(match.Groups["value"].Value, "true", StringComparison.OrdinalIgnoreCase);
             }
 
             conditions.Add(new KeyValuePair<string, object?>("(Favorite = ?)", value));
@@ -594,9 +593,9 @@ public static partial class QueryBuilder
 
             var value = match.Groups["value"].Value;
 
-            if (value.ToLower() == "none")
+            if (string.Equals(value, "none", StringComparison.OrdinalIgnoreCase))
             {
-                conditions.Add(new KeyValuePair<string, object?>($"(Rating IS NULL)", null));
+                conditions.Add(new KeyValuePair<string, object?>("(Rating IS NULL)", null));
             }
             else
             {
@@ -763,7 +762,7 @@ public static partial class QueryBuilder
             prompt = ModelNameRegex.Replace(prompt, String.Empty);
             var orConditions = new List<KeyValuePair<string, object?>>();
 
-            var names = match.Groups[1].Value.Split(new[] { ',' },
+            var names = match.Groups[1].Value.Split([','],
                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
             foreach (var name in names)
@@ -776,8 +775,9 @@ public static partial class QueryBuilder
                             model.Hash));
                         if (!string.IsNullOrEmpty(model.SHA256))
                         {
+                            var shortHash = model.SHA256.Length > 10 ? model.SHA256[..10] : model.SHA256;
                             orConditions.Add(new KeyValuePair<string, object?>("(ModelHash = ? COLLATE NOCASE)",
-                                model.SHA256.Substring(0, 10)));
+                                shortHash));
                         }
                     }
                 }
@@ -785,7 +785,7 @@ public static partial class QueryBuilder
                 orConditions.Add(new KeyValuePair<string, object?>("(Model LIKE ?)", name.Replace("*", "%")));
             }
 
-            if (orConditions.Any())
+            if (orConditions.Count > 0)
             {
                 var keys = string.Join(" OR ", orConditions.Select(c => c.Key));
                 var values = orConditions.Select(c => c.Value);
@@ -794,7 +794,7 @@ public static partial class QueryBuilder
             }
             else
             {
-                conditions.Add(new KeyValuePair<string, object?>($"(0 == 1)", null));
+                conditions.Add(new KeyValuePair<string, object?>("(0 == 1)", null));
             }
         }
     }
@@ -838,7 +838,7 @@ public static partial class QueryBuilder
             }
 
 
-            if (orConditions.Any())
+            if (orConditions.Count > 0)
             {
                 var keys = string.Join(" OR ", orConditions.Select(c => c.Key));
                 var values = orConditions.Select(c => c.Value);
@@ -847,7 +847,7 @@ public static partial class QueryBuilder
             }
             else
             {
-                conditions.Add(new KeyValuePair<string, object?>($"(0 == 1)", null));
+                conditions.Add(new KeyValuePair<string, object?>("(0 == 1)", null));
             }
         }
     }
@@ -882,12 +882,12 @@ public static partial class QueryBuilder
                     string quotedValue;
                     if (quoteEnd >= 0)
                     {
-                        quotedValue = prompt.Substring(quoteStart, quoteEnd - quoteStart).Trim();
+                        quotedValue = prompt[quoteStart..quoteEnd].Trim();
                         current = quoteEnd + 1;
                     }
                     else
                     {
-                        quotedValue = prompt.Substring(quoteStart).Trim();
+                        quotedValue = prompt[quoteStart..].Trim();
                         current = prompt.Length;
                     }
 
@@ -930,7 +930,7 @@ public static partial class QueryBuilder
                             current++;
                         }
 
-                        var token = prompt.Substring(tokenStart, current - tokenStart).Trim();
+                        var token = prompt[tokenStart..current].Trim();
                         if (!string.IsNullOrEmpty(token))
                         {
                             samplerList.Add(token);
@@ -1076,7 +1076,7 @@ public static partial class QueryBuilder
 
             var date = ParseDate(date1);
 
-            var q = "(CreatedDate BETWEEN ? AND ?)";
+            const string q = "(CreatedDate BETWEEN ? AND ?)";
 
             var start = date.Date;
             var end = date.Date;
@@ -1091,7 +1091,7 @@ public static partial class QueryBuilder
                 switch (prep1.ToLower())
                 {
                     case "between":
-                        if (!string.IsNullOrEmpty(prep2) && prep2.ToLower() == "and")
+                        if (!string.IsNullOrEmpty(prep2) && string.Equals(prep2, "and", StringComparison.OrdinalIgnoreCase))
                         {
                             if (!string.IsNullOrEmpty(date2))
                             {
@@ -1099,13 +1099,18 @@ public static partial class QueryBuilder
                                 end = endDate.Date;
                             }
                             else
+                            {
                                 throw new Exception("Expected: end date");
+                            }
                         }
                         else
+                        {
                             throw new Exception("Expected: and");
+                        }
+
                         break;
                     case "from":
-                        if (!string.IsNullOrEmpty(prep2) && prep2.ToLower() == "to")
+                        if (!string.IsNullOrEmpty(prep2) && string.Equals(prep2, "to", StringComparison.OrdinalIgnoreCase))
                         {
                             if (!string.IsNullOrEmpty(date2))
                             {
@@ -1113,10 +1118,15 @@ public static partial class QueryBuilder
                                 end = endDate.Date;
                             }
                             else
+                            {
                                 throw new Exception("Expected: end date");
+                            }
                         }
                         else
+                        {
                             throw new Exception("Expected: to");
+                        }
+
                         break;
                     case "before":
                         if (string.IsNullOrEmpty(prep2) && string.IsNullOrEmpty(date2))
@@ -1125,7 +1135,10 @@ public static partial class QueryBuilder
                             start = DateTime.UnixEpoch;
                         }
                         else
+                        {
                             throw new Exception($"Unexpected: {prep2}");
+                        }
+
                         break;
                     case "since":
                         if (string.IsNullOrEmpty(prep2) && string.IsNullOrEmpty(date2))
@@ -1133,13 +1146,16 @@ public static partial class QueryBuilder
                             end = DateTime.Now;
                         }
                         else
+                        {
                             throw new Exception($"Unexpected: {prep2}");
+                        }
+
                         break;
                 }
             }
             else
             {
-                if (!string.IsNullOrEmpty(prep2) && prep2.ToLower() == "-")
+                if (!string.IsNullOrEmpty(prep2) && prep2 == "-")
                 {
                     if (!string.IsNullOrEmpty(date2))
                     {
@@ -1147,7 +1163,9 @@ public static partial class QueryBuilder
                         end = endDate.Date;
                     }
                     else
+                    {
                         throw new Exception("Expected: end date");
+                    }
                 }
             }
 
