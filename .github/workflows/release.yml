@@ -38,21 +38,25 @@ jobs:
           - rid: win-x64
             os: windows-latest
             vpk_os: ''
+            vpk_extra: '--noPortable'
             exe_name: DiffusionDeck.Web.exe
             icon_path: assets/icon.ico
           - rid: win-arm64
             os: windows-latest
             vpk_os: ''
+            vpk_extra: '--noPortable'
             exe_name: DiffusionDeck.Web.exe
             icon_path: assets/icon.ico
           - rid: linux-x64
             os: ubuntu-latest
             vpk_os: ''
+            vpk_extra: ''
             exe_name: DiffusionDeck.Web
             icon_path: assets/icon.png
           - rid: osx-arm64
             os: macos-latest
             vpk_os: ''
+            vpk_extra: '--noPortable'
             exe_name: DiffusionDeck.Web
             icon_path: assets/icon.icns
 
@@ -102,6 +106,10 @@ jobs:
       - name: Package with Velopack (${{ matrix.rid }})
         shell: bash
         run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ matrix.vpk_extra }}" ]; then
+            EXTRA_ARGS+=(${{ matrix.vpk_extra }})
+          fi
           vpk ${{ matrix.vpk_os }} pack \
             --packId DiffusionDeck \
             --packTitle "DiffusionDeck" \
@@ -112,7 +120,9 @@ jobs:
             --icon "${{ matrix.icon_path }}" \
             --channel "${{ matrix.rid }}" \
             --runtime "${{ matrix.rid }}" \
-            --outputDir "./velopack-out"
+            --outputDir "./velopack-out" \
+            "${EXTRA_ARGS[@]}"
+          rm -f ./velopack-out/assets.*.json ./velopack-out/RELEASES-* ./velopack-out/*-Portable.zip
 
       - name: List Velopack outputs
         shell: bash
@@ -144,8 +154,8 @@ jobs:
         shell: bash
         run: |
           cd release-assets
-          # assets.<channel>.json は vpk のローカル用マニフェストなので配布しない
-          rm -f assets.*.json
+          # assets.<channel>.json / RELEASES-* / *-Portable.zip は配布・更新に不要なため除外
+          rm -f assets.*.json RELEASES-* *-Portable.zip
           ls -la
           sha256sum * > SHA256SUMS.txt
 
@@ -164,15 +174,25 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
           VERSION: ${{ steps.meta.outputs.version }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_DRAFT: ${{ inputs.draft }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
+          BASE_URL="https://github.com/${REPOSITORY}/releases/download/${VERSION}"
+          RELEASE_NOTES="$(cat <<EOF
+          ### Downloads
+          - **Windows (x64)**: [DiffusionDeck-win-x64-Setup.exe](${BASE_URL}/DiffusionDeck-win-x64-Setup.exe)
+          - **Windows (ARM64)**: [DiffusionDeck-win-arm64-Setup.exe](${BASE_URL}/DiffusionDeck-win-arm64-Setup.exe)
+          - **Linux (x64)**: [DiffusionDeck-linux-x64.AppImage](${BASE_URL}/DiffusionDeck-linux-x64.AppImage)
+          - **macOS (ARM64)**: [DiffusionDeck-osx-arm64-Setup.pkg](${BASE_URL}/DiffusionDeck-osx-arm64-Setup.pkg)
+          EOF
+          )"
           if gh release view "$VERSION" >/dev/null 2>&1; then
             gh release upload "$VERSION" release-assets/* --clobber
           else
-            FLAGS=(--generate-notes --target "$GITHUB_SHA" --title "DiffusionDeck $VERSION")
+            FLAGS=(--generate-notes --notes "$RELEASE_NOTES" --target "$GITHUB_SHA" --title "DiffusionDeck $VERSION")
             if [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$INPUT_DRAFT" = "true" ]; then
               FLAGS+=(--draft)
             fi
