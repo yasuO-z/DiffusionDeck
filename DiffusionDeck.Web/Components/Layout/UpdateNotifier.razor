@@ -1,0 +1,199 @@
+@inject AppUpdateService Updates
+@inject AppShutdownService ShutdownService
+@inject IDialogService DialogService
+@inject LocalizationService L
+@implements IDisposable
+
+@if (Updates.Status == UpdateStatus.Restarting)
+{
+    <div style="position:fixed; inset:0; z-index:20000; background:rgba(18,18,22,0.96); color:#e8e8f0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; text-align:center; padding:24px;">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
+        <MudText Typo="Typo.h5">@L["Update.RestartingTitle"]</MudText>
+        <MudText Typo="Typo.body1" Style="max-width:520px; color:#a0a0b2;">
+            @L["Update.Restarting"]
+        </MudText>
+    </div>
+}
+else if (ShouldShowBanner)
+{
+    <div style="position:fixed; top:56px; left:0; right:0; z-index:1150; padding:8px 16px; background:var(--mud-palette-surface); border-bottom:1px solid var(--mud-palette-primary); box-shadow:0 2px 8px rgba(0,0,0,0.28);">
+        @switch (Updates.Status)
+        {
+            case UpdateStatus.UpdateAvailable:
+                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Style="flex-wrap:wrap; gap:8px;">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Style="flex-wrap:wrap;">
+                        <MudIcon Icon="@Icons.Material.Filled.SystemUpdateAlt" Color="Color.Primary" Size="Size.Small" />
+                        <MudText Typo="Typo.body2">
+                            @L.Format("Update.Available", ("version", Updates.AvailableVersion), ("current", AppInfo.DisplayVersion))
+                        </MudText>
+                        <MudLink Href="@Updates.GetReleasePageUrl()" Target="_blank" rel="noopener noreferrer" Typo="Typo.body2">
+                            @L["Update.ReleaseNotes"]
+                        </MudLink>
+                    </MudStack>
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Style="flex-wrap:wrap;">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="UpdateNowAsync">
+                            @L["Update.UpdateNow"]
+                        </MudButton>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" OnClick="UpdateOnNextLaunchAsync">
+                            @L["Update.UpdateOnNextLaunch"]
+                        </MudButton>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="Dismiss">
+                            @L["Update.Later"]
+                        </MudButton>
+                    </MudStack>
+                </MudStack>
+                break;
+
+            case UpdateStatus.Downloading:
+                <MudStack Spacing="1">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                        <MudIcon Icon="@Icons.Material.Filled.Downloading" Color="Color.Primary" Size="Size.Small" />
+                        <MudText Typo="Typo.body2">
+                            @L.Format("Update.Downloading", ("progress", Updates.DownloadProgress))
+                        </MudText>
+                    </MudStack>
+                    <MudProgressLinear Value="@Updates.DownloadProgress" Color="Color.Primary" Rounded="true" Size="Size.Small" />
+                </MudStack>
+                break;
+
+            case UpdateStatus.ReadyToApply:
+                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Style="flex-wrap:wrap; gap:8px;">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                        <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Size="Size.Small" />
+                        <MudText Typo="Typo.body2">
+                            @L.Format("Update.Ready", ("version", Updates.AvailableVersion))
+                        </MudText>
+                    </MudStack>
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                        <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small" OnClick="RestartNowAsync">
+                            @L["Update.RestartNow"]
+                        </MudButton>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="Dismiss">
+                            @L["Update.Close"]
+                        </MudButton>
+                    </MudStack>
+                </MudStack>
+                break;
+
+            case UpdateStatus.RateLimited:
+            case UpdateStatus.Error:
+                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Style="flex-wrap:wrap; gap:8px;">
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                        <MudIcon Icon="@Icons.Material.Filled.ErrorOutline" Color="Color.Error" Size="Size.Small" />
+                        <MudText Typo="Typo.body2" Color="Color.Error">
+                            @GetErrorText()
+                        </MudText>
+                    </MudStack>
+                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                        <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small" OnClick="RetryAsync">
+                            @L["Update.Retry"]
+                        </MudButton>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="Dismiss">
+                            @L["Update.Close"]
+                        </MudButton>
+                    </MudStack>
+                </MudStack>
+                break;
+        }
+    </div>
+}
+
+@code {
+    private bool ShouldShowBanner =>
+        !Updates.DismissedForSession &&
+        (Updates.Status is UpdateStatus.UpdateAvailable or UpdateStatus.Downloading or UpdateStatus.ReadyToApply
+         || (Updates.Status is UpdateStatus.Error or UpdateStatus.RateLimited
+             && Updates.LastFailedPhase is UpdateFailurePhase.Download or UpdateFailurePhase.Apply));
+
+    protected override void OnInitialized()
+    {
+        Updates.StateChanged += OnStateChanged;
+        L.OnLanguageChanged += OnStateChanged;
+    }
+
+    private void OnStateChanged() => InvokeAsync(StateHasChanged);
+
+    private string GetErrorText()
+    {
+        if (Updates.Status == UpdateStatus.RateLimited)
+        {
+            return L["Update.RateLimited"];
+        }
+
+        if (Updates.ErrorMessage == "Timeout")
+        {
+            return L["Update.Timeout"];
+        }
+
+        return L.Format("Update.Error", ("error", Updates.ErrorMessage));
+    }
+
+    private async Task<bool> ConfirmIfBusyAsync(string yesText)
+    {
+        if (!ShutdownService.IsBusy)
+        {
+            return true;
+        }
+
+        var confirmed = await DialogService.ShowMessageBox(
+            L["Update.ConfirmBusyTitle"],
+            L["Update.ConfirmBusyMessage"],
+            yesText: yesText,
+            cancelText: L["Common.Cancel"]);
+
+        return confirmed == true;
+    }
+
+    private async Task UpdateNowAsync()
+    {
+        if (!await ConfirmIfBusyAsync(L["Update.UpdateNow"]))
+        {
+            return;
+        }
+
+        var ok = await Updates.DownloadUpdateAsync();
+        if (ok)
+        {
+            Updates.ApplyAndRestart();
+        }
+    }
+
+    private async Task UpdateOnNextLaunchAsync()
+    {
+        await Updates.DownloadUpdateAsync();
+    }
+
+    private async Task RestartNowAsync()
+    {
+        if (!await ConfirmIfBusyAsync(L["Update.RestartNow"]))
+        {
+            return;
+        }
+
+        Updates.ApplyAndRestart();
+    }
+
+    private async Task RetryAsync()
+    {
+        if (Updates.LastFailedPhase == UpdateFailurePhase.Apply)
+        {
+            await RestartNowAsync();
+        }
+        else if (Updates.AvailableUpdate != null)
+        {
+            await Updates.DownloadUpdateAsync();
+        }
+        else
+        {
+            await Updates.CheckForUpdatesAsync(force: true);
+        }
+    }
+
+    private void Dismiss() => Updates.DismissForSession();
+
+    public void Dispose()
+    {
+        Updates.StateChanged -= OnStateChanged;
+        L.OnLanguageChanged -= OnStateChanged;
+    }
+}

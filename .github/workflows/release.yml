@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag (e.g. v1.0.0 or v0.10)'
+        description: 'Release version tag (SemVer: vX.Y.Z or vX.Y.Z-pre)'
         required: true
         type: string
       prerelease:
@@ -24,26 +24,37 @@ on:
 permissions:
   contents: write
 
+env:
+  VPK_VERSION: '1.2.161'   # csproj の Velopack と必ず一致させる
+
 jobs:
   build:
     name: Build (${{ matrix.rid }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - rid: win-x64
-            script: start.bat
-            is_windows: true
+            os: windows-latest
+            vpk_os: ''
+            exe_name: DiffusionDeck.Web.exe
+            icon_path: assets/icon.ico
           - rid: win-arm64
-            script: start.bat
-            is_windows: true
+            os: windows-latest
+            vpk_os: ''
+            exe_name: DiffusionDeck.Web.exe
+            icon_path: assets/icon.ico
           - rid: linux-x64
-            script: start.sh
-            is_windows: false
+            os: ubuntu-latest
+            vpk_os: ''
+            exe_name: DiffusionDeck.Web
+            icon_path: assets/icon.png
           - rid: osx-arm64
-            script: start.command
-            is_windows: false
+            os: macos-latest
+            vpk_os: ''
+            exe_name: DiffusionDeck.Web
+            icon_path: assets/icon.icns
 
     steps:
       - name: Checkout repository
@@ -54,33 +65,29 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Resolve version and package name
+      - name: Install Velopack CLI (vpk)
+        run: dotnet tool install -g vpk --version ${{ env.VPK_VERSION }}
+
+      - name: Resolve and validate version
         id: meta
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
-          RID: ${{ matrix.rid }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            RAW="$INPUT_VERSION"
-          else
-            RAW="$REF_NAME"
-          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then RAW="$INPUT_VERSION"; else RAW="$REF_NAME"; fi
           RAW="${RAW//[[:space:]]/}"
-          if [ -z "$RAW" ]; then
-            echo "Error: version cannot be empty" >&2
+          CLEAN="${RAW#v}"
+          if ! [[ "$CLEAN" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: '$RAW' is not SemVer (expected vX.Y.Z or vX.Y.Z-pre)" >&2
             exit 1
           fi
-          CLEAN="${RAW#v}"
-          VERSION="v${CLEAN}"
-          PACKAGE_NAME="DiffusionDeck.${VERSION}.${RID}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version=v${CLEAN}" >> "$GITHUB_OUTPUT"
           echo "clean_version=${CLEAN}" >> "$GITHUB_OUTPUT"
-          echo "package_name=${PACKAGE_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Publish self-contained (${{ matrix.rid }})
+        shell: bash
         run: |
           dotnet publish DiffusionDeck.Web/DiffusionDeck.Web.csproj \
             -c Release \
@@ -89,40 +96,33 @@ jobs:
             -p:Version="${{ steps.meta.outputs.clean_version }}" \
             -p:DebugType=none \
             -p:DebugSymbols=false \
-            -o "dist/${{ steps.meta.outputs.package_name }}/app"
+            -o "./publish/${{ matrix.rid }}"
+          cp LICENSE "./publish/${{ matrix.rid }}/LICENSE"
 
-      - name: Assemble package folder
+      - name: Package with Velopack (${{ matrix.rid }})
         shell: bash
-        env:
-          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
-          VERSION: ${{ steps.meta.outputs.version }}
-          SCRIPT_NAME: ${{ matrix.script }}
-          IS_WINDOWS: ${{ matrix.is_windows }}
         run: |
-          PKG_DIR="dist/${PACKAGE_NAME}"
-          APP_DIR="${PKG_DIR}/app"
-          cp "packaging/${SCRIPT_NAME}" "${PKG_DIR}/${SCRIPT_NAME}"
-          cp LICENSE "${PKG_DIR}/LICENSE"
-          printf '%s\n' "${VERSION}" > "${PKG_DIR}/version.txt"
+          vpk ${{ matrix.vpk_os }} pack \
+            --packId DiffusionDeck \
+            --packTitle "DiffusionDeck" \
+            --packAuthors "yasuO-z" \
+            --packVersion "${{ steps.meta.outputs.clean_version }}" \
+            --packDir "./publish/${{ matrix.rid }}" \
+            --mainExe "${{ matrix.exe_name }}" \
+            --icon "${{ matrix.icon_path }}" \
+            --channel "${{ matrix.rid }}" \
+            --runtime "${{ matrix.rid }}" \
+            --outputDir "./velopack-out"
 
-          if [ "${IS_WINDOWS}" = "true" ]; then
-            python3 -c "from pathlib import Path; p = Path('${PKG_DIR}/${SCRIPT_NAME}'); p.write_bytes(p.read_text(encoding='utf-8').replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8'))"
-          else
-            chmod +x "${APP_DIR}/DiffusionDeck.Web" "${PKG_DIR}/${SCRIPT_NAME}"
-          fi
-
-      - name: Compress package to zip
+      - name: List Velopack outputs
         shell: bash
-        env:
-          PACKAGE_NAME: ${{ steps.meta.outputs.package_name }}
-        run: |
-          (cd dist && zip -r -q "${PACKAGE_NAME}.zip" "${PACKAGE_NAME}")
+        run: ls -la ./velopack-out
 
-      - name: Upload zip artifact
+      - name: Upload Velopack assets
         uses: actions/upload-artifact@v6
         with:
           name: dist-${{ matrix.rid }}
-          path: dist/${{ steps.meta.outputs.package_name }}.zip
+          path: ./velopack-out/*
           if-no-files-found: error
 
   release:
@@ -140,6 +140,15 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Prepare assets
+        shell: bash
+        run: |
+          cd release-assets
+          # assets.<channel>.json は vpk のローカル用マニフェストなので配布しない
+          rm -f assets.*.json
+          ls -la
+          sha256sum * > SHA256SUMS.txt
+
       - name: Resolve release version
         id: meta
         shell: bash
@@ -148,19 +157,9 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            RAW="$INPUT_VERSION"
-          else
-            RAW="$REF_NAME"
-          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then RAW="$INPUT_VERSION"; else RAW="$REF_NAME"; fi
           RAW="${RAW//[[:space:]]/}"
-          CLEAN="${RAW#v}"
-          VERSION="v${CLEAN}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Generate SHA256 checksums
-        run: |
-          (cd release-assets && sha256sum *.zip > SHA256SUMS.txt)
+          echo "version=v${RAW#v}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         env:
@@ -171,7 +170,7 @@ jobs:
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
           if gh release view "$VERSION" >/dev/null 2>&1; then
-            gh release upload "$VERSION" release-assets/*.zip release-assets/SHA256SUMS.txt --clobber
+            gh release upload "$VERSION" release-assets/* --clobber
           else
             FLAGS=(--generate-notes --target "$GITHUB_SHA" --title "DiffusionDeck $VERSION")
             if [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$INPUT_DRAFT" = "true" ]; then
@@ -180,5 +179,5 @@ jobs:
             if { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PRERELEASE" = "true" ]; } || [[ "$VERSION" == *-* ]]; then
               FLAGS+=(--prerelease)
             fi
-            gh release create "$VERSION" release-assets/*.zip release-assets/SHA256SUMS.txt "${FLAGS[@]}"
+            gh release create "$VERSION" release-assets/* "${FLAGS[@]}"
           fi

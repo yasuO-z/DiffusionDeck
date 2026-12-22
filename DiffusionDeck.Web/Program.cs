@@ -5,13 +5,33 @@ using DiffusionDeck.ComfyUI;
 using DiffusionDeck.Database;
 using DiffusionDeck.Web.Components;
 using DiffusionDeck.Web.Services;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.StaticFiles;
 using MudBlazor.Services;
+using Velopack;
+
+VelopackApp.Build().Run();
+
+if (OperatingSystem.IsMacOS())
+{
+    var pathParts = (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+        .Split(':', StringSplitOptions.RemoveEmptyEntries)
+        .ToList();
+    foreach (var dir in new[] { "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin" })
+    {
+        if (Directory.Exists(dir) && !pathParts.Contains(dir))
+        {
+            pathParts.Add(dir);
+        }
+    }
+    Environment.SetEnvironmentVariable("PATH", string.Join(':', pathParts));
+}
 
 // Parse custom CLI flags (strip them before passing remaining args like --urls to ASP.NET Core)
 bool consoleLog = false;
 bool debugLog = false;
-bool openBrowser = false;
+bool? openBrowserArg = null;
+bool noUpdate = false;
 var hostArgs = new List<string>(args.Length);
 foreach (var arg in args)
 {
@@ -32,11 +52,14 @@ foreach (var arg in args)
             break;
         case "--open-browser":
         case "--browser":
-            openBrowser = true;
+            openBrowserArg = true;
             break;
         case "--no-open-browser":
         case "--no-browser":
-            openBrowser = false;
+            openBrowserArg = false;
+            break;
+        case "--no-update":
+            noUpdate = true;
             break;
         default:
             hostArgs.Add(arg);
@@ -65,6 +88,12 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     ContentRootPath = contentRoot
 });
 
+var listenUrl = ResolveListenUrl(hostArgs);
+if (listenUrl.FromDefault)
+{
+    builder.WebHost.UseUrls(listenUrl.Url);
+}
+
 builder.Logging.ClearProviders();
 builder.Logging.SetMinimumLevel(debugLog ? LogLevel.Debug : LogLevel.Information);
 builder.Logging.AddProvider(new SessionLoggerProvider(sessionLogWriter));
@@ -83,8 +112,8 @@ builder.Services.AddSingleton(sessionLogWriter);
 var startupLogger = new SessionLoggerProvider(sessionLogWriter).CreateLogger("Startup");
 startupLogger.LogInformation("============================================================");
 startupLogger.LogInformation("DiffusionDeck {Version} starting", AppInfo.DisplayVersion);
-startupLogger.LogInformation("Runtime: {Framework} | OS: {OS} | ConsoleLog={ConsoleLog} | Debug={Debug} | OpenBrowser={OpenBrowser}",
-    RuntimeInformation.FrameworkDescription, RuntimeInformation.OSDescription, consoleLog, debugLog, openBrowser);
+startupLogger.LogInformation("Runtime: {Framework} | OS: {OS} | ConsoleLog={ConsoleLog} | Debug={Debug}",
+    RuntimeInformation.FrameworkDescription, RuntimeInformation.OSDescription, consoleLog, debugLog);
 startupLogger.LogInformation("ContentRoot: {ContentRoot}", contentRoot);
 startupLogger.LogInformation("DataRoot: {DataRoot} (Portable={Portable})", dataRoot, AppInfo.IsPortable);
 startupLogger.LogInformation("Database: {DbPath}", AppInfo.DatabasePath);
@@ -124,6 +153,9 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<FolderWatcherServi
 builder.Services.AddSingleton<ModelService>();
 builder.Services.AddSingleton<ILocalOsService, LocalOsService>();
 builder.Services.AddSingleton<AppShutdownService>();
+builder.Services.AddSingleton(new UpdateStartupOptions(Disabled: noUpdate));
+builder.Services.AddSingleton<AppUpdateService>();
+builder.Services.AddHostedService<AppUpdateBackgroundService>();
 builder.Services.AddScoped<IPlatformBridge, PlatformBridge>();
 
 var app = builder.Build();
@@ -132,6 +164,11 @@ var app = builder.Build();
 var settingsService = app.Services.GetRequiredService<SettingsService>();
 _ = app.Services.GetRequiredService<LocalizationService>();
 _ = app.Services.GetRequiredService<ModelService>();
+var updateService = app.Services.GetRequiredService<AppUpdateService>();
+
+var openBrowser = openBrowserArg ?? updateService.IsInstalled;
+startupLogger.LogInformation("OpenBrowser={OpenBrowser} | VelopackInstalled={Installed} | NoUpdate={NoUpdate}",
+    openBrowser, updateService.IsInstalled, noUpdate);
 
 if (!app.Environment.IsDevelopment())
 {
@@ -250,7 +287,75 @@ app.Lifetime.ApplicationStopping.Register(() =>
 
 app.Lifetime.ApplicationStopped.Register(() => dataStore.Close());
 
-app.Run();
+try
+{
+    await app.StartAsync();
+}
+catch (Exception ex) when (ex is AddressInUseException || ex.InnerException is AddressInUseException)
+{
+    var browserUrl = ResolveBrowserUrl([listenUrl.Url]);
+    if (browserUrl != null && await IsDiffusionDeckRunningAsync(browserUrl))
+    {
+        startupLogger.LogInformation(ex, "Another DiffusionDeck instance is already running at {Url}", browserUrl);
+        if (!consoleLog)
+        {
+            Console.WriteLine($"DiffusionDeck is already running at {browserUrl}");
+        }
+        if (openBrowser)
+        {
+            TryOpenBrowser(browserUrl, startupLogger);
+        }
+        dataStore.Close();
+        return;
+    }
+
+    startupLogger.LogError(ex, "Failed to bind {Url}: port is used by another application", listenUrl.Url);
+    Console.Error.WriteLine($"Port in use: {listenUrl.Url}. Set DIFFUSION_DECK_URL to use a different address.");
+    dataStore.Close();
+    Environment.ExitCode = 1;
+    return;
+}
+
+await app.WaitForShutdownAsync();
+
+static (string Url, bool FromDefault) ResolveListenUrl(List<string> hostArgs)
+{
+    for (var i = 0; i < hostArgs.Count; i++)
+    {
+        var a = hostArgs[i];
+        if (a.StartsWith("--urls=", StringComparison.OrdinalIgnoreCase))
+        {
+            return (a["--urls=".Length..].Split(';')[0], false);
+        }
+        if (a.Equals("--urls", StringComparison.OrdinalIgnoreCase) && i + 1 < hostArgs.Count)
+        {
+            return (hostArgs[i + 1].Split(';')[0], false);
+        }
+    }
+
+    var aspnetUrls = Environment.GetEnvironmentVariable("ASPNETCORE_URLS");
+    if (!string.IsNullOrWhiteSpace(aspnetUrls))
+    {
+        return (aspnetUrls.Split(';')[0], false);
+    }
+
+    var custom = Environment.GetEnvironmentVariable("DIFFUSION_DECK_URL");
+    return (!string.IsNullOrWhiteSpace(custom) ? custom.Trim() : "http://127.0.0.1:5050", true);
+}
+
+static async Task<bool> IsDiffusionDeckRunningAsync(string baseUrl)
+{
+    try
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        var json = await http.GetStringAsync(new Uri(new Uri(baseUrl), "/health"));
+        return json.Contains("\"status\":\"ok\"", StringComparison.OrdinalIgnoreCase);
+    }
+    catch
+    {
+        return false;
+    }
+}
 
 static string? ResolveBrowserUrl(ICollection<string> urls)
 {

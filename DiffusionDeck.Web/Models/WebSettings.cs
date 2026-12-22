@@ -29,4 +29,6 @@ public class WebSettings
     public string ExtraModelPathsYaml { get; set; } = string.Empty;
     public string CivitaiApiKey { get; set; } = string.Empty;
     public string Language { get; set; } = "auto";
+    public bool AutoCheckUpdates { get; set; } = true;
+    public DateTime? LastUpdateCheckUtc { get; set; }
 }

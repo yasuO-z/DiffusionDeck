@@ -4,8 +4,11 @@
 @inject MaintenanceService MaintenanceService
 @inject SessionLogWriter LogWriter
 @inject ScanService ScanService
+@inject AppUpdateService Updates
+@inject AppShutdownService ShutdownService
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
+@implements IDisposable
 
 <MudDialog>
     <TitleContent>
@@ -76,6 +79,107 @@
 
             <MudDivider />
 
+            <MudText Typo="Typo.subtitle2" Color="Color.Primary">@L["Update.SectionTitle"]</MudText>
+            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                Version: @AppInfo.DisplayVersion<br />
+                @L.Format("Update.LastChecked", ("time", Updates.LastCheckedUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? L["Update.LastCheckedNever"]))
+            </MudText>
+            <MudSwitch @bind-Value="_autoCheckUpdates" Label="@L["Update.AutoCheck"]" Color="Color.Primary" />
+
+            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Style="flex-wrap:wrap;">
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.SystemUpdateAlt"
+                           Disabled="@(!Updates.IsInstalled || Updates.Status is UpdateStatus.Checking or UpdateStatus.Downloading or UpdateStatus.Restarting)"
+                           OnClick="CheckForUpdatesAsync">
+                    @if (Updates.Status == UpdateStatus.Checking)
+                    {
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" Style="width:16px;height:16px;" />
+                        @L["Update.Checking"]
+                    }
+                    else
+                    {
+                        @L["Update.Check"]
+                    }
+                </MudButton>
+                @if (!Updates.IsInstalled)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @L["Update.NotInstalled"]
+                    </MudText>
+                }
+            </MudStack>
+
+            @if (Updates.IsInstalled)
+            {
+                @switch (Updates.Status)
+                {
+                    case UpdateStatus.UpToDate:
+                        <MudAlert Severity="Severity.Success" Dense="true">@L["Update.UpToDate"]</MudAlert>
+                        break;
+
+                    case UpdateStatus.UpdateAvailable:
+                        <MudPaper Outlined="true" Class="pa-3" Style="border-color: rgba(124,77,255,0.45);">
+                            <MudStack Spacing="2">
+                                <MudText Typo="Typo.body2">
+                                    @L.Format("Update.Available", ("version", Updates.AvailableVersion), ("current", AppInfo.DisplayVersion))
+                                </MudText>
+                                <MudLink Href="@Updates.GetReleasePageUrl()" Target="_blank" rel="noopener noreferrer" Typo="Typo.caption">
+                                    @L["Update.ReleaseNotes"]
+                                </MudLink>
+                                <MudStack Row="true" Spacing="2" Style="flex-wrap:wrap;">
+                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="UpdateNowAsync">
+                                        @L["Update.UpdateNow"]
+                                    </MudButton>
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" OnClick="UpdateOnNextLaunchAsync">
+                                        @L["Update.UpdateOnNextLaunch"]
+                                    </MudButton>
+                                </MudStack>
+                            </MudStack>
+                        </MudPaper>
+                        break;
+
+                    case UpdateStatus.Downloading:
+                        <MudStack Spacing="1">
+                            <MudText Typo="Typo.body2">
+                                @L.Format("Update.Downloading", ("progress", Updates.DownloadProgress))
+                            </MudText>
+                            <MudProgressLinear Value="@Updates.DownloadProgress" Color="Color.Primary" Rounded="true" />
+                        </MudStack>
+                        break;
+
+                    case UpdateStatus.ReadyToApply:
+                        <MudPaper Outlined="true" Class="pa-3" Style="border-color: rgba(76,175,80,0.45);">
+                            <MudStack Spacing="2">
+                                <MudText Typo="Typo.body2" Color="Color.Success">
+                                    @L.Format("Update.Ready", ("version", Updates.AvailableVersion))
+                                </MudText>
+                                <MudStack Row="true" Spacing="2">
+                                    <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small" OnClick="RestartNowAsync">
+                                        @L["Update.RestartNow"]
+                                    </MudButton>
+                                </MudStack>
+                            </MudStack>
+                        </MudPaper>
+                        break;
+
+                    case UpdateStatus.RateLimited:
+                        <MudAlert Severity="Severity.Warning" Dense="true">@L["Update.RateLimited"]</MudAlert>
+                        break;
+
+                    case UpdateStatus.Error:
+                        <MudAlert Severity="Severity.Error" Dense="true">
+                            @(Updates.ErrorMessage == "Timeout"
+                                ? L["Update.Timeout"]
+                                : L.Format("Update.Error", ("error", Updates.ErrorMessage)))
+                        </MudAlert>
+                        break;
+                }
+            }
+
+            <MudDivider />
+
             <MudText Typo="Typo.subtitle2" Color="Color.Error">@L["Settings.MaintenanceTitle"]</MudText>
             <MudText Typo="Typo.caption" Color="Color.Secondary" Style="word-break:break-all;">
                 Version: @AppInfo.DisplayVersion<br />
@@ -142,6 +246,7 @@
     private bool _autoTagNsfw;
     private string _nsfwTagsText = string.Empty;
     private string _civitaiApiKey = string.Empty;
+    private bool _autoCheckUpdates = true;
     private bool _preserveRootFolders = true;
     private bool _isResetting;
 
@@ -163,6 +268,64 @@
         _autoTagNsfw = s.AutoTagNsfw;
         _nsfwTagsText = string.Join(Environment.NewLine, s.NsfwTags);
         _civitaiApiKey = s.CivitaiApiKey ?? string.Empty;
+        _autoCheckUpdates = s.AutoCheckUpdates;
+
+        Updates.StateChanged += HandleUpdateStateChanged;
+        L.OnLanguageChanged += HandleUpdateStateChanged;
+    }
+
+    private void HandleUpdateStateChanged() => InvokeAsync(StateHasChanged);
+
+    private async Task CheckForUpdatesAsync()
+    {
+        await Updates.CheckForUpdatesAsync(force: true);
+    }
+
+    private async Task<bool> ConfirmIfBusyAsync(string yesText)
+    {
+        if (!ShutdownService.IsBusy)
+        {
+            return true;
+        }
+
+        var confirmed = await DialogService.ShowMessageBox(
+            L["Update.ConfirmBusyTitle"],
+            L["Update.ConfirmBusyMessage"],
+            yesText: yesText,
+            cancelText: L["Common.Cancel"]);
+
+        return confirmed == true;
+    }
+
+    private async Task UpdateNowAsync()
+    {
+        if (!await ConfirmIfBusyAsync(L["Update.UpdateNow"]))
+        {
+            return;
+        }
+
+        var ok = await Updates.DownloadUpdateAsync();
+        if (ok)
+        {
+            MudDialog.Close();
+            Updates.ApplyAndRestart();
+        }
+    }
+
+    private async Task UpdateOnNextLaunchAsync()
+    {
+        await Updates.DownloadUpdateAsync();
+    }
+
+    private async Task RestartNowAsync()
+    {
+        if (!await ConfirmIfBusyAsync(L["Update.RestartNow"]))
+        {
+            return;
+        }
+
+        MudDialog.Close();
+        Updates.ApplyAndRestart();
     }
 
     private void Save()
@@ -187,6 +350,7 @@
                 .ToList();
             s.Language = string.IsNullOrWhiteSpace(_language) ? "auto" : _language;
             s.CivitaiApiKey = _civitaiApiKey?.Trim() ?? string.Empty;
+            s.AutoCheckUpdates = _autoCheckUpdates;
         });
 
         FolderWatcher.ReloadWatchers();
@@ -241,4 +405,10 @@
     }
 
     private void Cancel() => MudDialog.Cancel();
+
+    public void Dispose()
+    {
+        Updates.StateChanged -= HandleUpdateStateChanged;
+        L.OnLanguageChanged -= HandleUpdateStateChanged;
+    }
 }
