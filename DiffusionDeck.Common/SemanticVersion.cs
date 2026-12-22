@@ -52,18 +52,23 @@ public partial class SemanticVersion : IComparable<SemanticVersion>
 
         var match = VersionRegex().Match(text);
 
-        if (match.Success)
+        if (match.Success &&
+            int.TryParse(match.Groups["major"].Value, out var major) &&
+            int.TryParse(match.Groups["minor"].Value, out var minor))
         {
+            var build = 0;
+            if (match.Groups["build"].Success && !int.TryParse(match.Groups["build"].Value, out build))
+            {
+                version = new SemanticVersion();
+                return false;
+            }
+
             version = new SemanticVersion()
             {
-                Major = int.Parse(match.Groups["major"].Value),
-                Minor = int.Parse(match.Groups["minor"].Value)
+                Major = major,
+                Minor = minor,
+                Build = build
             };
-
-            if (match.Groups["build"].Success)
-            {
-                version.Build = int.Parse(match.Groups["build"].Value);
-            }
 
             return true;
         }

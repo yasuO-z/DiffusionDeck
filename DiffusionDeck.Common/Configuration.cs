@@ -29,7 +29,11 @@ namespace DiffusionDeck.Common
                 if (File.Exists(_settingsPath))
                 {
                     var json = File.ReadAllText(_settingsPath);
-                    obj = JsonSerializer.Deserialize<T>(json);
+                    var options = new JsonSerializerOptions
+                    {
+                        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
+                    };
+                    obj = JsonSerializer.Deserialize<T>(json, options);
                     return true;
                 }
 

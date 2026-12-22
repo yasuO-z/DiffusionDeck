@@ -142,8 +142,6 @@ namespace DiffusionDeck.Database
             {
                 yield return image;
             }
-
-            db.Close();
         }
 
         public IEnumerable<ImagePath> GetAllPathImages(string path)
@@ -272,6 +270,12 @@ namespace DiffusionDeck.Database
             return updated;
         }
 
+        private sealed class ReturnIdPath
+        {
+            public int Id { get; set; }
+            public string Path { get; set; } = string.Empty;
+        }
+
         public int AddImages(SQLiteConnection db, IEnumerable<Image> images, IEnumerable<string> includeProperties, Dictionary<string, Folder> folderCache, CancellationToken cancellationToken, DbWriteTiming? timing = null)
         {
             var imageList = images as IReadOnlyList<Image> ?? [.. images];
@@ -358,7 +362,7 @@ namespace DiffusionDeck.Database
                 }
 
                 query.AppendJoin(", ", valueGroups);
-                query.Append(" ON CONFLICT (Path) DO NOTHING RETURNING Id;");
+                query.Append(" ON CONFLICT (Path) DO NOTHING RETURNING Id, Path;");
 
                 if (timing != null)
                 {
@@ -371,17 +375,36 @@ namespace DiffusionDeck.Database
                     long tSql = timing != null ? Stopwatch.GetTimestamp() : 0;
                     var command = db.CreateCommand(query.ToString(), values.ToArray());
 
-                    List<ReturnId> returnIds;
+                    List<ReturnIdPath> returnIds;
 
                     lock (_lock)
                     {
-                        returnIds = command.ExecuteQuery<ReturnId>();
+                        returnIds = command.ExecuteQuery<ReturnIdPath>();
                     }
                     timing?.ImageInsertSqlTicks += Stopwatch.GetTimestamp() - tSql;
 
-                    for (int i = 0; i < valueGroups.Count && i < returnIds.Count; i++)
+                    if (returnIds.Count == valueGroups.Count)
                     {
-                        chunk[i].Id = returnIds[i].Id;
+                        for (int i = 0; i < returnIds.Count; i++)
+                        {
+                            chunk[i].Id = returnIds[i].Id;
+                        }
+                    }
+                    else if (returnIds.Count > 0)
+                    {
+                        var idByPath = new Dictionary<string, int>(returnIds.Count, StringComparer.Ordinal);
+                        foreach (var row in returnIds)
+                        {
+                            idByPath[row.Path] = row.Id;
+                        }
+
+                        for (int i = 0; i < valueGroups.Count; i++)
+                        {
+                            if (idByPath.Remove(chunk[i].Path, out var id))
+                            {
+                                chunk[i].Id = id;
+                            }
+                        }
                     }
 
                     added += returnIds.Count;

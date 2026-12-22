@@ -7,23 +7,23 @@ public static class FileUtility
 {
     private static readonly string[] ReservedNames = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "..", "."];
 
-    public static (float ScaledSize, string FormattedSize) ToIECPrefix(long size)
+    public static (double ScaledSize, string FormattedSize) ToIECPrefix(long size)
     {
-        float fsize = size;
+        double fsize = size;
 
         var ssize = $"{fsize:n} B";
 
-        if (fsize > 1073741824)
+        if (fsize >= 1073741824)
         {
             fsize /= 1073741824;
             ssize = $"{fsize:n2} GiB";
         }
-        else if (fsize > 1048576)
+        else if (fsize >= 1048576)
         {
             fsize /= 1048576;
             ssize = $"{fsize:n2} MiB";
         }
-        else if (fsize > 1024)
+        else if (fsize >= 1024)
         {
             fsize /= 1024;
             ssize = $"{fsize:n2} KiB";

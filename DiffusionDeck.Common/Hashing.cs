@@ -55,6 +55,7 @@ public static class Hashing
 
     public static string CalculateHash(Stream stream)
     {
+        ArgumentNullException.ThrowIfNull(stream);
         using SHA256 sha256 = SHA256.Create();
         byte[] hashBytes = sha256.ComputeHash(stream);
         StringBuilder sb = new();

@@ -167,14 +167,20 @@ public partial class Metadata
                 NoMetadata = true
             };
 
-            if (fileParameters.FileSize <= 0)
+            if (fileParameters.FileSize <= 0 && !string.IsNullOrWhiteSpace(file))
             {
-                FileInfo fileInfo = new(file);
-                if (fileInfo.Exists) fileParameters.FileSize = fileInfo.Length;
+                try
+                {
+                    FileInfo fileInfo = new(file);
+                    if (fileInfo.Exists) fileParameters.FileSize = fileInfo.Length;
+                }
+                catch
+                {
+                }
             }
-            fileParameters.Path = file;
+            fileParameters.Path = file ?? string.Empty;
 
-            if (IsVideoExtension(file.AsSpan()))
+            if (!string.IsNullOrEmpty(file) && IsVideoExtension(file.AsSpan()))
             {
                 fileParameters.Type = ImageType.Video;
             }

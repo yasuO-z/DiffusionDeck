@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 
 namespace DiffusionDeck.Common.Query;
 
@@ -74,6 +75,7 @@ public class Filter
     public bool UseNoMetadata { get; set; }
     public bool NoMetadata { get; set; }
 
+    [JsonIgnore]
     public bool IsEmpty => !(UsePrompt ||
                             UsePromptEx ||
                             UseNegativePrompt ||

@@ -1,4 +1,4 @@
-﻿namespace DiffusionDeck.Database;
+namespace DiffusionDeck.Database;
 
 public static class CSVParser
 {
@@ -33,9 +33,13 @@ public static class CSVParser
                         state = 1;
                         start = i + 1;
                     }
-                    else if(state == 1)
+                    else if (state == 1)
                     {
                         state = 2;
+                    }
+                    else if (state == 2)
+                    {
+                        state = 1;
                     }
                     break;
             }
