@@ -29,6 +29,7 @@
   - `/models`: ローカルの Checkpoint / LoRA フォルダスキャン、ComfyUI `extra_model_paths.yaml` の取り込み、SHA256 ハッシュ計算、Civitai からのメタデータ＆プレビュー同期（`civitai.red` フォールバック、動画プレビュー対応）。
 - **ライトボックスプレビュー**: キーボードショートカット対応の全画面プレビュー（`←`/`→` 移動、`F` お気に入り、`1`–`5` 評価、`N` NSFW、`X` 削除候補、`Z` ズーム、`Esc` 閉じる）。
 - **多言語 UI**: 英語（`en-US`）と日本語（`ja-JP`）を内蔵し、トップバーから即座に切り替えられます。
+- **ネイティブインストーラー & アプリ内アップデート**: Velopack による Windows（`Setup.exe`）・macOS（`Setup.pkg`）・Linux（`AppImage`）のネイティブ配布に対応し、起動後のバックグラウンド更新通知とユーザー主導の更新（**今すぐ更新** / **次回起動時に更新**）を備えています。
 - **Linux デスクトップ連携**: サーバー側フォルダ選択ダイアログ、OS ごみ箱移動（`gio trash` / FreeDesktop Trash）、ファイルマネージャで表示（`gdbus` / `xdg-open`）に対応。
 - **MIT 互換の画像処理パイプライン**: サムネイル生成と画像デコードに `SkiaSharp` を採用しています（`SixLabors.ImageSharp` や `System.Drawing.Common` は不使用）。
 
@@ -36,9 +37,10 @@
 
 ## 動作要件
 
-- **配布リリース版は .NET ランタイム不要**: 公式リリースアーカイブは自己完結型（`--self-contained true`）として配布されるため、.NET をインストールせずにそのまま起動できます。
+- **配布リリース版は .NET ランタイム不要**: 公式リリースは自己完結型（`--self-contained true`）のネイティブインストーラー／AppImage として配布されるため、.NET をインストールせずにそのまま起動できます。
 - **[.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)** *（ソースからの開発・デバッグ時のみ）*: ソースコードからビルド・開発・デバッグを行う場合のみインストールしてください。
-- **任意（動画サポート推奨）**: `PATH` 上で利用可能な `ffmpeg` および `ffprobe`
+- **任意（動画サポート推奨）**: `PATH` 上で利用可能な `ffmpeg` および `ffprobe`（macOS では Finder / Dock 起動時にも Homebrew の `/opt/homebrew/bin`・`/usr/local/bin` および MacPorts の `/opt/local/bin` を自動検出します）
+- **Linux AppImage の実行要件**: `libfuse2`（Ubuntu 22.04 以降 / Debian では `sudo apt install libfuse2t64` または `sudo apt install libfuse2`）
 - **任意（Linux デスクトップ連携）**: `gio`（OS のごみ箱へ移動）および `xdg-open` / `gdbus`（ファイルマネージャで表示）
 
 ---
@@ -47,19 +49,32 @@
 
 ### クイックスタート（配布リリース版）
 
-1. **GitHub Releases** からお使いの OS 向けアーカイブ（`DiffusionDeck.vX.XX.<os>.zip`）をダウンロードして展開します。
-2. 各 OS 用の起動スクリプトから DiffusionDeck を起動します：
-   - **Windows**: `start.bat` をダブルクリック（またはコマンドプロンプト／PowerShell から `start.bat` を実行）
-   - **Linux**: `./start.sh` を実行
-   - **macOS**: `start.command` をダブルクリック（またはターミナルで `./start.command` を実行）
+**GitHub Releases** からお使いの OS 向けパッケージをダウンロードします：
 
-起動スクリプトは `http://127.0.0.1:5050`（環境変数 `DIFFUSION_DECK_URL` で変更可能）でサーバーを起動し、自動的に `--open-browser` を渡すため、準備が整い次第既定のブラウザが開きます。実行ファイルやランタイム一式は `app/` サブフォルダ内に整理されています。ブラウザを自動で開かずに起動したい場合は、スクリプトに `--no-open-browser` を渡す（例: `./start.sh --no-open-browser`）か、`./app/DiffusionDeck.Web` を直接実行してください。
+- **Windows（x64 / ARM64）**: `DiffusionDeck-win-x64-Setup.exe`（または `DiffusionDeck-win-arm64-Setup.exe`）を実行してインストールします。インストール先は `%LocalAppData%\DiffusionDeck` で、デスクトップとスタートメニューにショートカットが作成されます。
+- **Linux（x64）**: `DiffusionDeck-linux-x64.AppImage` をダウンロードし、初回のみ実行権限を付与して起動します（アプリ内アップデートでファイル自体を置き換えるため、書き込み権限は維持してください）：
+  ```bash
+  chmod +x DiffusionDeck-linux-x64.AppImage
+  ./DiffusionDeck-linux-x64.AppImage
+  ```
+- **macOS（Apple Silicon / ARM64）**: `DiffusionDeck-osx-arm64-Setup.pkg` を開いて `/Applications` へインストールし、**DiffusionDeck** を起動します。
 
-> **macOS 初回起動時の注意（Gatekeeper）**: 配布版の macOS バイナリは Apple の公証（Notarization）を受けていないため、ブラウザ経由でダウンロードすると実行ファイルや同梱の `.dylib` に隔離属性が付与されます。初回起動前に、展開したフォルダに対してターミナルで以下のコマンドを1回実行すると、フォルダ内の隔離属性を一括で解除できます：
->
-> ```bash
-> xattr -dr com.apple.quarantine DiffusionDeck.vX.XX.osx-arm64
-> ```
+既定では `http://127.0.0.1:5050`（`--urls`、`ASPNETCORE_URLS`、`DIFFUSION_DECK_URL` で変更可能）で待受け、準備が整い次第既定のブラウザが自動で開きます。すでに起動中の状態で再度起動した場合は、ポート競合で終了せず既存のインスタンスをブラウザで開いて正常終了します。終了する際はトップバーの終了（電源）ボタンを使ってください（Windows ではコンソールウィンドウを閉じても終了します）。
+
+> **プラットフォームごとの注意（未署名ビルド）:**
+> - **Windows**: 未署名のため、初回実行時に SmartScreen の警告が出た場合は **詳細情報 → 実行** を選んでください。起動中はコンソールウィンドウが表示され、閉じると DiffusionDeck が終了します。
+> - **macOS**: 未署名・未公証の `.pkg` は Gatekeeper にブロックされます。macOS 15 以降では **システム設定 → プライバシーとセキュリティ → このまま開く** から許可してください。
+> - **Linux**: AppImage の実行には `libfuse2`（例: `sudo apt install libfuse2t64` または `libfuse2`）が必要です。
+
+#### アップデート
+
+インストーラー版・AppImage 版は起動後しばらくしてバックグラウンドで GitHub Releases を確認し（6時間クールダウン）、新しいバージョンがあれば通知バナーを表示します。ダウンロードが勝手に始まることはありません。
+
+- **今すぐ更新**: ダウンロード完了後に正常終了・再起動し、新規タブを開かずに既存タブが自動再接続します。
+- **次回起動時に更新**: ダウンロードだけ完了させ、次回起動時に自動で適用します。
+- **後で**: 現在のセッション中のみバナーを非表示にします。
+
+**設定 → アプリ情報・アップデート** から手動確認や自動確認の ON/OFF も行えます。
 
 ### ソースからのビルド（開発・デバッグ向け）
 
@@ -72,10 +87,10 @@ dotnet build DiffusionDeck.Web/DiffusionDeck.Web.csproj
 ### ソースからの起動
 
 ```bash
-dotnet run --project DiffusionDeck.Web/DiffusionDeck.Web.csproj -- --urls http://127.0.0.1:5050
+dotnet run --project DiffusionDeck.Web/DiffusionDeck.Web.csproj
 ```
 
-起動後、ブラウザで `http://127.0.0.1:5050` を開きます（`--open-browser` を付けると自動で開きます）。
+既定で `http://127.0.0.1:5050` で待受けます。ブラウザでその URL を開いてください（`-- --open-browser` を付けると自動で開き、`-- --urls http://...` で待受 URL を変更できます）。
 
 ### 自己完結型リリースの手動ビルド
 
@@ -88,16 +103,23 @@ dotnet publish DiffusionDeck.Web/DiffusionDeck.Web.csproj -c Release --self-cont
 
 | オプション / 環境変数 | 説明 |
 | --- | --- |
-| `--urls <url>` | 待受 URL（例: `http://127.0.0.1:5050`。ASP.NET Core の既定は `http://localhost:5000`） |
-| `--open-browser`, `--browser` | サーバー起動完了時に既定のブラウザを自動で開く（未指定時は無効。`start.bat` / `start.sh` / `start.command` では自動付与） |
-| `--no-open-browser`, `--no-browser` | 自動ブラウザ起動を無効化する（起動スクリプト側の `--open-browser` を上書きしたい場合に使用） |
+| `--urls <url>` | 待受 URL（例: `http://127.0.0.1:5050`）。解決順: `--urls` → `ASPNETCORE_URLS` → `DIFFUSION_DECK_URL` → `http://127.0.0.1:5050` |
+| `--open-browser`, `--browser` | サーバー起動完了時に既定のブラウザを自動で開く（インストーラー版／AppImage 版では既定で有効、ソース起動時は既定で無効） |
+| `--no-open-browser`, `--no-browser` | 自動ブラウザ起動を無効化する |
+| `--no-update` | 起動時の自動アップデート確認を無効化する |
 | `--console-log`, `-v`, `--verbose` | ログファイルに加えてターミナルにもログを出力する |
 | `--no-console-log`, `-q`, `--quiet` | ファイルのみにログを書き出す（既定） |
 | `--debug` | `Debug` レベルのログ出力を有効にする |
-| `DIFFUSION_DECK_URL` | `start.bat` / `start.sh` / `start.command` が使用する待受 URL を上書きする（既定: `http://127.0.0.1:5050`） |
+| `DIFFUSION_DECK_URL` | `--urls` と `ASPNETCORE_URLS` 未指定時の待受 URL を上書きする（既定: `http://127.0.0.1:5050`） |
 | `DIFFUSION_DECK_DATA_DIR` | データ保存先ディレクトリ（SQLite DB、`web-config.json`、`thumb-cache/`、`log/`）を上書きする |
 
-Linux での既定のデータ保存先は `~/.config/DiffusionDeck/` です（展開先ルートフォルダまたはバイナリと同じ場所に `config.json` が存在する場合はポータブルモードとして動作します）。起動ごとに `<DataDir>/log/` 配下へセッションログが書き出されます。
+既定のデータ保存先はインストール先とは別のディレクトリにあり、アップデートやアンインストールを行っても保持されます。
+
+- **Windows**: `%AppData%\DiffusionDeck\`（インストール先: `%LocalAppData%\DiffusionDeck\`）
+- **Linux**: `~/.config/DiffusionDeck/`
+- **macOS**: `~/Library/Application Support/DiffusionDeck/`
+
+スタンドアロンビルドで実行ファイルと同じ場所に `config.json` を置いた場合は、ポータブルモードとしてそのディレクトリにデータを保存します。起動ごとに `<DataDir>/log/` 配下へセッションログが書き出されます。
 
 ---
 

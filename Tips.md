@@ -7,6 +7,7 @@
 * [Getting Started](#getting-started)
    * [Adding Media Folders](#adding-media-folders)
    * [Settings](#settings)
+   * [Updates](#updates)
 * [Indexing and Updating Your Media](#indexing-and-updating-your-media)
    * [Scan Folders for New Media](#scan-folders-for-new-media)
    * [Real-Time Folder Watching](#real-time-folder-watching)
@@ -77,13 +78,16 @@ AI image and video generators embed generation parameters (prompts, seeds, sampl
 * **Dedicated Prompts & Models Pages**:
   * `/prompts`: Search unique positive, negative, and ComfyUI prompts with similarity filtering
   * `/models`: Scan local checkpoint/LoRA folders, import ComfyUI `extra_model_paths.yaml`, compute SHA256 hashes, and sync previews/metadata from Civitai
+* **Native Installers & In-App Updates**: Distributed via Velopack installers for Windows (`Setup.exe`), macOS (`Setup.pkg`), and Linux (`AppImage`), with background update notifications and user-controlled updates (**Update Now** / **Update on Next Launch**).
 * **Bilingual UI**: Switch between English (`EN`) and Japanese (`JA`) directly from the top bar or Settings.
 
 ---
 
 # Getting Started
 
-Start DiffusionDeck using your OS launch script (`start.bat`, `./start.sh`, or `start.command`, which pass `--open-browser` automatically) or run from source (for example `dotnet run --project DiffusionDeck.Web/DiffusionDeck.Web.csproj -- --urls http://127.0.0.1:5050` and open `http://127.0.0.1:5050` in your browser).
+Launch the installed DiffusionDeck app (Windows shortcut, macOS **Applications**, or Linux `./DiffusionDeck-linux-x64.AppImage` after running `chmod +x` once) or run from source (`dotnet run --project DiffusionDeck.Web/DiffusionDeck.Web.csproj`).
+
+By default, DiffusionDeck listens on `http://127.0.0.1:5050`. Installed and AppImage builds automatically open your default browser once ready; launching again while an instance is already running opens the existing instance in your browser instead of causing a port conflict. Use the **Quit** (power) button in the top bar to exit cleanly (on Windows, closing the console window also stops DiffusionDeck).
 
 ## Adding Media Folders
 
@@ -112,10 +116,26 @@ Click the **Settings** (gear) icon in the top bar to configure:
   * **Auto-Refresh Gallery on Watch Events**: Automatically refreshes the active grid when background watchers ingest or update files.
 * **NSFW Auto-Tagging**: Enable **Auto-Tag NSFW** and enter one keyword per line. Matching prompts are automatically flagged as NSFW during scans.
 * **Civitai API Key**: Optional API key used on the **Models** page when syncing restricted or rate-limited models from Civitai.
+* **App Info & Updates**:
+  * Displays the current version and last update check timestamp.
+  * Toggle **Check for updates automatically on startup**.
+  * Click **Check for Updates** to check immediately and trigger **Update Now** or **Update on Next Launch** (available in installer / AppImage builds).
 * **Maintenance & Recovery**:
   * Displays active **Data Dir**, **Database**, and current session **Log File** paths.
   * **Clear Thumbnail Cache**: Deletes cached WebP thumbnails so they are regenerated on demand.
   * **Force Reset All Data**: Deletes and recreates the SQLite database, `web-config.json`, and thumbnail cache (with an option to preserve your registered root folders). Your actual media files on disk are never touched.
+
+## Updates
+
+Installed and AppImage builds check GitHub Releases in the background shortly after startup (with a 6-hour cooldown). When a newer version is found, a banner appears below the top bar — downloads never start automatically.
+
+* **Update Now**: Downloads the update, asks for confirmation if a scan or model sync is running, restarts cleanly, and reconnects automatically in the existing browser tab without opening a duplicate tab.
+* **Update on Next Launch**: Downloads the update in the background so you can keep working; it is applied automatically the next time DiffusionDeck starts.
+* **Later**: Dismisses the banner for the current session.
+
+You can check manually at any time from **Settings → App Info & Updates** (manual checks enforce a 30-second minimum interval to avoid repeated API requests). Pass `--no-update` on the command line to disable the automatic startup check.
+
+> **Linux note:** Keep write permission on your `.AppImage` file so in-app updates can replace it in place.
 
 ---
 
@@ -527,16 +547,23 @@ Click the **Models** icon in the top bar (or navigate to `/models`) to manage an
 
 | Option / Environment Variable | Description |
 | --- | --- |
-| `--urls <url>` | Listening URL(s), e.g. `http://127.0.0.1:5050` |
-| `--open-browser`, `--browser` | Automatically open the default web browser once the server starts listening (disabled by default when omitted; enabled automatically by `start.bat` / `start.sh` / `start.command`) |
-| `--no-open-browser`, `--no-browser` | Disable automatic browser launch (useful to override `--open-browser` in the launch scripts) |
+| `--urls <url>` | Listening URL(s), e.g. `http://127.0.0.1:5050`. Resolution order: `--urls` → `ASPNETCORE_URLS` → `DIFFUSION_DECK_URL` → `http://127.0.0.1:5050` |
+| `--open-browser`, `--browser` | Automatically open the default web browser once the server starts listening (enabled by default in installed/AppImage builds; disabled by default when running from source) |
+| `--no-open-browser`, `--no-browser` | Disable automatic browser launch |
+| `--no-update` | Disable the automatic startup update check |
 | `--console-log`, `-v`, `--verbose` | Mirror logs to the terminal in addition to the log file |
 | `--no-console-log`, `-q`, `--quiet` | Write logs to file only (default) |
 | `--debug` | Enable `Debug` level logging |
-| `DIFFUSION_DECK_URL` | Override the listening URL used by `start.bat` / `start.sh` / `start.command` (default: `http://127.0.0.1:5050`) |
+| `DIFFUSION_DECK_URL` | Override the default listening URL (`http://127.0.0.1:5050`) when `--urls` and `ASPNETCORE_URLS` are not set |
 | `DIFFUSION_DECK_DATA_DIR` | Override the data directory location |
 
-By default on Linux, application data is stored in `~/.config/DiffusionDeck/` (containing `diffusiondeck.db`, `web-config.json`, `thumb-cache/`, and session logs under `log/`). If `config.json` exists in the extracted root folder or next to the executable, DiffusionDeck runs in portable mode and stores data in that directory.
+By default, application data (`diffusiondeck.db`, `web-config.json`, `thumb-cache/`, and session logs under `log/`) is stored separately from the application installation and preserved across updates and uninstalls:
+
+* **Windows**: `%AppData%\DiffusionDeck\` (install location: `%LocalAppData%\DiffusionDeck\`)
+* **Linux**: `~/.config/DiffusionDeck/`
+* **macOS**: `~/Library/Application Support/DiffusionDeck/`
+
+In standalone builds, placing `config.json` next to the executable activates portable mode and stores data in that directory.
 
 ---
 
@@ -546,7 +573,7 @@ By default on Linux, application data is stored in `~/.config/DiffusionDeck/` (c
 Click any thumbnail to open its metadata in the right-hand panel. If the panel is hidden, click the **Info** (`i`) icon in the top bar.
 
 ### Why are video thumbnails or MP4/WebM metadata missing?
-Make sure `ffmpeg` and `ffprobe` are installed and available in your system `PATH`. `ffmpeg` generates WebP video thumbnails and `ffprobe` provides fallback metadata extraction for MP4/WebM files.
+Make sure `ffmpeg` and `ffprobe` are installed and available in your system `PATH`. On macOS, Homebrew (`/opt/homebrew/bin` and `/usr/local/bin`) and MacPorts (`/opt/local/bin`) paths are also detected automatically when launching from Finder or Dock. `ffmpeg` generates WebP video thumbnails and `ffprobe` provides fallback metadata extraction for MP4/WebM files.
 
 ### When should I use "Rebuild All Metadata"?
 Use **Manage Media Folders → Rebuild All Metadata** after updating the application when metadata extraction has been improved, or after enabling **Store ComfyUI Workflow** in Settings. Your favorites, ratings, NSFW flags, albums, and custom tags are kept intact.
@@ -557,7 +584,7 @@ Use **Manage Media Folders → Rebuild All Metadata** after updating the applica
 * If files were moved or deleted while the app was closed, open **Unavailable Files** (broken-image icon) to scan, restore, or purge stale records.
 
 ### Where are my settings, database, and logs stored?
-On Linux, they are stored in `~/.config/DiffusionDeck/` (or the directory set by `DIFFUSION_DECK_DATA_DIR`). You can check the exact paths at any time in **Settings → Maintenance & Recovery**.
+By default they are stored in `%AppData%\DiffusionDeck\` (Windows), `~/.config/DiffusionDeck/` (Linux), or `~/Library/Application Support/DiffusionDeck/` (macOS) — or in the directory set by `DIFFUSION_DECK_DATA_DIR`. Because this directory is separate from the installation folder, your data is preserved across updates and uninstalls. You can check the exact paths at any time in **Settings → Maintenance & Recovery**.
 
 ### Something seems stuck — how do I reset without losing my images?
 Open **Settings → Maintenance & Recovery** to clear the thumbnail cache or run **Force Reset All Data**. Resetting only deletes the SQLite index, config, and thumbnail cache — your original images and videos on disk are never deleted.

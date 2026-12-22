@@ -29,6 +29,7 @@ This project started as a hard fork of [RupertAvery/DiffusionToolkit](https://gi
   - `/models`: Scan local checkpoint/LoRA folders, import ComfyUI `extra_model_paths.yaml`, compute SHA256 hashes, sync metadata & previews from Civitai (with `civitai.red` fallback and video preview support).
 - **Lightbox Preview**: Full-screen image/video preview with keyboard shortcuts (`←`/`→` navigate, `F` favorite, `1`–`5` rate, `N` NSFW, `X` delete mark, `Z` zoom, `Esc` close).
 - **Multi-Language UI**: Built-in English (`en-US`) and Japanese (`ja-JP`) interface with quick switching in the top bar.
+- **Native Installers & In-App Updates**: Distributed via Velopack native installers for Windows (`Setup.exe`), macOS (`Setup.pkg`), and Linux (`AppImage`), with background update notifications and user-controlled updates (**Update Now** / **Update on Next Launch**).
 - **Linux OS Integration**: Server-side directory picker dialog, OS Trash (`gio trash` / FreeDesktop Trash), and Reveal in File Manager (`gdbus` / `xdg-open`).
 - **MIT-Friendly Image Pipeline**: Uses `SkiaSharp` for thumbnail generation and image decoding (no `SixLabors.ImageSharp` or `System.Drawing.Common`).
 
@@ -36,9 +37,10 @@ This project started as a hard fork of [RupertAvery/DiffusionToolkit](https://gi
 
 ## Prerequisites
 
-- **.NET Runtime not required for pre-built releases**: Official release archives are published as **self-contained** packages (`--self-contained true`) and run out of the box without installing .NET.
+- **.NET Runtime not required for pre-built releases**: Official releases are published as **self-contained** native installers / AppImage (`--self-contained true`) and run out of the box without installing .NET.
 - **[.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)** *(Development / Debugging only)*: Install this only if you want to build, develop, or debug from source.
-- **Optional (recommended for video support)**: `ffmpeg` and `ffprobe` available in `PATH`
+- **Optional (recommended for video support)**: `ffmpeg` and `ffprobe` available in `PATH` (on macOS, Homebrew `/opt/homebrew/bin` / `/usr/local/bin` and MacPorts `/opt/local/bin` are also detected automatically when launched from Finder or Dock)
+- **Linux AppImage requirement**: `libfuse2` (on Ubuntu 22.04+ / Debian: `sudo apt install libfuse2t64` or `sudo apt install libfuse2`)
 - **Optional (Linux desktop integration)**: `gio` (for moving files to OS Trash) and `xdg-open` / `gdbus` (for revealing files in the file manager)
 
 ---
@@ -47,19 +49,32 @@ This project started as a hard fork of [RupertAvery/DiffusionToolkit](https://gi
 
 ### Quick Start (Pre-built Releases)
 
-1. Download the archive for your OS (`DiffusionDeck.vX.XX.<os>.zip`) from **GitHub Releases** and extract it.
-2. Start DiffusionDeck using the included launch script for your OS:
-   - **Windows**: Double-click `start.bat` (or run `start.bat` in Command Prompt / PowerShell)
-   - **Linux**: Run `./start.sh`
-   - **macOS**: Double-click `start.command` (or run `./start.command` in Terminal)
+Download the package for your OS from **GitHub Releases**:
 
-The launch scripts start the server on `http://127.0.0.1:5050` (configurable via `DIFFUSION_DECK_URL`) and pass `--open-browser` automatically so your default browser opens once the server is ready. The application binaries and runtime libraries are stored neatly inside the `app/` subfolder. To start without opening a browser, pass `--no-open-browser` to the script (e.g. `./start.sh --no-open-browser`) or run `./app/DiffusionDeck.Web` directly.
+- **Windows (x64 / ARM64)**: Download and run `DiffusionDeck-win-x64-Setup.exe` (or `DiffusionDeck-win-arm64-Setup.exe`). It installs to `%LocalAppData%\DiffusionDeck` and creates desktop and Start Menu shortcuts.
+- **Linux (x64)**: Download `DiffusionDeck-linux-x64.AppImage`, grant execute permission once, and run it (keep write permission on the file so in-app updates can replace it):
+  ```bash
+  chmod +x DiffusionDeck-linux-x64.AppImage
+  ./DiffusionDeck-linux-x64.AppImage
+  ```
+- **macOS (Apple Silicon / ARM64)**: Download and open `DiffusionDeck-osx-arm64-Setup.pkg` to install into `/Applications`, then launch **DiffusionDeck**.
 
-> **macOS first-run note (Gatekeeper):** Pre-built macOS releases are not Apple-notarized, so macOS attaches a quarantine flag to the binary and bundled `.dylib` files when downloaded via a browser. Before launching for the first time, run the following command once on the extracted folder to remove the quarantine attribute at once:
->
-> ```bash
-> xattr -dr com.apple.quarantine DiffusionDeck.vX.XX.osx-arm64
-> ```
+DiffusionDeck listens on `http://127.0.0.1:5050` by default (configurable via `--urls`, `ASPNETCORE_URLS`, or `DIFFUSION_DECK_URL`) and automatically opens your default browser once ready. Launching DiffusionDeck while another instance is already running opens the existing instance in your browser instead of failing with a port conflict. To exit cleanly, click the **Quit** (power) button in the top bar (on Windows, closing the console window also stops DiffusionDeck).
+
+> **Platform notes (unsigned builds):**
+> - **Windows**: Because the installer is unsigned, SmartScreen may warn on first run — click **More info → Run anyway**. A console window stays open while the server runs; closing it exits DiffusionDeck.
+> - **macOS**: Because the `.pkg` is unsigned and unnotarized, Gatekeeper blocks it by default. On macOS 15+, allow it via **System Settings → Privacy & Security → Open Anyway**.
+> - **Linux**: Running the AppImage requires `libfuse2` (e.g. `sudo apt install libfuse2t64` or `libfuse2`).
+
+#### Updates
+
+Installed and AppImage builds check GitHub Releases in the background shortly after startup (with a 6-hour cooldown) and show a notification banner when a newer version is available. Downloads never start automatically.
+
+- **Update Now**: Downloads the update, restarts cleanly (without opening a duplicate browser tab), and reconnects in the existing tab.
+- **Update on Next Launch**: Downloads the update now and applies it automatically the next time DiffusionDeck starts.
+- **Later**: Dismisses the banner for the current session.
+
+You can also check manually or toggle automatic startup checks in **Settings → App Info & Updates**.
 
 ### Build from Source (Development / Debugging)
 
@@ -72,10 +87,10 @@ dotnet build DiffusionDeck.Web/DiffusionDeck.Web.csproj
 ### Run from Source
 
 ```bash
-dotnet run --project DiffusionDeck.Web/DiffusionDeck.Web.csproj -- --urls http://127.0.0.1:5050
+dotnet run --project DiffusionDeck.Web/DiffusionDeck.Web.csproj
 ```
 
-Then open `http://127.0.0.1:5050` in your browser (or add `--open-browser` to open it automatically).
+DiffusionDeck listens on `http://127.0.0.1:5050` by default. Open that URL in your browser (or pass `-- --open-browser` to open it automatically, or `-- --urls http://...` to change the address).
 
 ### Publish Self-Contained Release Binary
 
@@ -88,16 +103,23 @@ dotnet publish DiffusionDeck.Web/DiffusionDeck.Web.csproj -c Release --self-cont
 
 | Option / Env Var | Description |
 | --- | --- |
-| `--urls <url>` | Listening URL(s), e.g. `http://127.0.0.1:5050` (ASP.NET Core default: `http://localhost:5000`) |
-| `--open-browser`, `--browser` | Automatically open the default web browser once the server starts listening (disabled by default when omitted; enabled automatically by `start.bat` / `start.sh` / `start.command`) |
-| `--no-open-browser`, `--no-browser` | Disable automatic browser launch (useful to override `--open-browser` in the launch scripts) |
+| `--urls <url>` | Listening URL(s), e.g. `http://127.0.0.1:5050`. Resolution order: `--urls` → `ASPNETCORE_URLS` → `DIFFUSION_DECK_URL` → `http://127.0.0.1:5050` |
+| `--open-browser`, `--browser` | Automatically open the default web browser once the server starts listening (enabled by default in installed/AppImage builds; disabled by default when running from source) |
+| `--no-open-browser`, `--no-browser` | Disable automatic browser launch |
+| `--no-update` | Disable the automatic startup update check |
 | `--console-log`, `-v`, `--verbose` | Mirror application logs to the terminal in addition to the log file |
 | `--no-console-log`, `-q`, `--quiet` | Write logs to file only (default) |
 | `--debug` | Enable `Debug` level logging |
-| `DIFFUSION_DECK_URL` | Override the listening URL used by `start.bat` / `start.sh` / `start.command` (default: `http://127.0.0.1:5050`) |
+| `DIFFUSION_DECK_URL` | Override the default listening URL (`http://127.0.0.1:5050`) when `--urls` and `ASPNETCORE_URLS` are not set |
 | `DIFFUSION_DECK_DATA_DIR` | Override the data directory (SQLite DB, `web-config.json`, `thumb-cache/`, `log/`) |
 
-By default on Linux, application data is stored in `~/.config/DiffusionDeck/` (or in portable mode if `config.json` exists in the extracted root folder or next to the binary). Each run writes a session log file under `<DataDir>/log/`.
+By default, application data is stored separately from the installation directory and is preserved across updates and uninstalls:
+
+- **Windows**: `%AppData%\DiffusionDeck\` (install location: `%LocalAppData%\DiffusionDeck\`)
+- **Linux**: `~/.config/DiffusionDeck/`
+- **macOS**: `~/Library/Application Support/DiffusionDeck/`
+
+In standalone builds, placing a `config.json` file next to the executable activates portable mode (storing data in that directory instead). Each run writes a session log file under `<DataDir>/log/`.
 
 ---
 
