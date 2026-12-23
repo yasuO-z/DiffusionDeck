@@ -192,29 +192,29 @@ public class ThumbnailService
 
         long tChk0 = timing != null ? Stopwatch.GetTimestamp() : 0;
         bool existsFast = File.Exists(cachePath);
-        if (timing != null) timing.CacheCheckTicks += Stopwatch.GetTimestamp() - tChk0;
+        timing?.CacheCheckTicks += Stopwatch.GetTimestamp() - tChk0;
 
         if (existsFast)
         {
-            if (timing != null) timing.CacheHit = true;
+            timing?.CacheHit = true;
             return new ThumbnailLookupResult(ThumbnailLookupStatus.Found, cachePath);
         }
 
         var sw = Stopwatch.StartNew();
         long tWait0 = timing != null ? Stopwatch.GetTimestamp() : 0;
         await _throttler.WaitAsync(cancellationToken);
-        if (timing != null) timing.ThrottleWaitTicks += Stopwatch.GetTimestamp() - tWait0;
+        timing?.ThrottleWaitTicks += Stopwatch.GetTimestamp() - tWait0;
 
         string? tempPath = null;
         try
         {
             long tChk1 = timing != null ? Stopwatch.GetTimestamp() : 0;
             bool existsAfterWait = File.Exists(cachePath);
-            if (timing != null) timing.CacheCheckTicks += Stopwatch.GetTimestamp() - tChk1;
+            timing?.CacheCheckTicks += Stopwatch.GetTimestamp() - tChk1;
 
             if (existsAfterWait)
             {
-                if (timing != null) timing.CacheHit = true;
+                timing?.CacheHit = true;
                 return new ThumbnailLookupResult(ThumbnailLookupStatus.Found, cachePath);
             }
 
@@ -238,13 +238,13 @@ public class ThumbnailService
             tempPath = cachePath + $".{Guid.NewGuid():N}.tmp";
 
             var isVideo = mediaType == ImageType.Video || VideoExtensions.Contains(Path.GetExtension(imagePath));
-            if (timing != null) timing.IsVideo = isVideo;
+            timing?.IsVideo = isVideo;
 
             if (isVideo)
             {
                 long tVid0 = timing != null ? Stopwatch.GetTimestamp() : 0;
                 var ok = await GenerateVideoThumbnailAsync(imagePath, tempPath, normalizedSize, cancellationToken);
-                if (timing != null) timing.VideoFfmpegTicks += Stopwatch.GetTimestamp() - tVid0;
+                timing?.VideoFfmpegTicks += Stopwatch.GetTimestamp() - tVid0;
                 if (!ok)
                 {
                     return new ThumbnailLookupResult(ThumbnailLookupStatus.Failed, null);
@@ -261,7 +261,7 @@ public class ThumbnailService
 
             long tMove0 = timing != null ? Stopwatch.GetTimestamp() : 0;
             File.Move(tempPath, cachePath, overwrite: true);
-            if (timing != null) timing.CacheMoveTicks += Stopwatch.GetTimestamp() - tMove0;
+            timing?.CacheMoveTicks += Stopwatch.GetTimestamp() - tMove0;
             tempPath = null;
             sw.Stop();
             if (timing == null)
@@ -313,7 +313,7 @@ public class ThumbnailService
         using var skData = SKData.CreateCopy(bytes);
         if (skData == null)
         {
-            if (timing != null) timing.DecodeTicks += Stopwatch.GetTimestamp() - tDec0;
+            timing?.DecodeTicks += Stopwatch.GetTimestamp() - tDec0;
             _logger.LogWarning("SkiaSharp failed to wrap image bytes: {Path}", imagePath);
             return false;
         }
@@ -451,7 +451,7 @@ public class ThumbnailService
         finally
         {
             resized?.Dispose();
-            if (timing != null) timing.ResizeEncodeTicks += Stopwatch.GetTimestamp() - tEnc0;
+            timing?.ResizeEncodeTicks += Stopwatch.GetTimestamp() - tEnc0;
         }
     }
 

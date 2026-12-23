@@ -11,6 +11,12 @@ namespace DiffusionDeck.Common
         private readonly string _settingsPath;
         public bool Portable { get; }
 
+        private static readonly JsonSerializerOptions _jsonOptions = new()
+        {
+            WriteIndented = true,
+            NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
+        };
+
         public Configuration(string settingsPath, bool portable)
         {
             _settingsPath = settingsPath;
@@ -29,11 +35,7 @@ namespace DiffusionDeck.Common
                 if (File.Exists(_settingsPath))
                 {
                     var json = File.ReadAllText(_settingsPath);
-                    var options = new JsonSerializerOptions
-                    {
-                        NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
-                    };
-                    obj = JsonSerializer.Deserialize<T>(json, options);
+                    obj = JsonSerializer.Deserialize<T>(json, _jsonOptions);
                     return true;
                 }
 
@@ -54,12 +56,7 @@ namespace DiffusionDeck.Common
         {
             var json = File.ReadAllText(_settingsPath);
 
-            var options = new JsonSerializerOptions
-            {
-                NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
-            };
-
-            obj = JsonSerializer.Deserialize<T>(json, options);
+            obj = JsonSerializer.Deserialize<T>(json, _jsonOptions);
         }
 
         public void Save(T obj)
@@ -67,14 +64,7 @@ namespace DiffusionDeck.Common
             var path = Path.GetDirectoryName(_settingsPath);
             if (!string.IsNullOrEmpty(path) && !Directory.Exists(path)) Directory.CreateDirectory(path);
 
-            var options = new JsonSerializerOptions
-            {
-                WriteIndented = true,
-                NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals
-            };
-
-
-            var json = JsonSerializer.Serialize(obj, options);
+            var json = JsonSerializer.Serialize(obj, _jsonOptions);
 
             File.WriteAllText(_settingsPath, json);
         }

@@ -14,7 +14,7 @@ public partial class DataStore
     public bool RescanRequired { get; set; }
 
     private SQLiteConnection? _readOnlyConnection;
-    private readonly ConcurrentBag<SQLiteConnection> _readOnlyPool = new();
+    private readonly ConcurrentBag<SQLiteConnection> _readOnlyPool = [];
     private const int MaxReadOnlyPoolSize = 8;
     private int _poolGeneration;
 

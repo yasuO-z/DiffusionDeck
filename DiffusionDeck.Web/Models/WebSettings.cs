@@ -23,9 +23,9 @@ public class WebSettings
     public bool EnableFolderWatch { get; set; } = true;
     public bool AutoRefreshOnWatch { get; set; } = true;
     public bool FolderWatchInitialized { get; set; } = false;
-    public List<string> QuickCopyFolders { get; set; } = new();
-    public List<string> ModelFolders { get; set; } = new();
-    public Dictionary<string, string> ModelFolderCategories { get; set; } = new();
+    public List<string> QuickCopyFolders { get; set; } = [];
+    public List<string> ModelFolders { get; set; } = [];
+    public Dictionary<string, string> ModelFolderCategories { get; set; } = [];
     public string ExtraModelPathsYaml { get; set; } = string.Empty;
     public string CivitaiApiKey { get; set; } = string.Empty;
     public string Language { get; set; } = "auto";
