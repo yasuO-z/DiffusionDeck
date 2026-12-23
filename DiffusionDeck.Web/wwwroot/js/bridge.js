@@ -49,6 +49,44 @@ window.dtBridge = {
         }
     },
 
+    onThumbLoad: function (img) {
+        if (!img) return;
+        img.classList.add("is-loaded");
+        const card = img.closest(".dt-thumb-card");
+        if (card) {
+            card.classList.remove("thumb-error");
+            card.classList.add("thumb-loaded");
+        }
+    },
+
+    onThumbError: function (img) {
+        if (!img) return;
+        img.classList.add("is-error");
+        const card = img.closest(".dt-thumb-card");
+        if (card) {
+            card.classList.remove("thumb-loaded");
+            card.classList.add("thumb-error");
+        }
+    },
+
+    syncLoadedThumbs: function () {
+        const imgs = document.querySelectorAll(".dt-thumb-img:not(.is-loaded):not(.is-error)");
+        for (let i = 0; i < imgs.length; i++) {
+            const img = imgs[i];
+            // Only mark loaded when naturalWidth > 0; never mark error here because off-screen
+            // loading="lazy" images report complete===true && naturalWidth===0 before fetching.
+            if (img.complete && img.naturalWidth > 0) {
+                this.onThumbLoad(img);
+            }
+        }
+    },
+
+    scrollToTop: function (element) {
+        if (element && typeof element.scrollTop === "number") {
+            element.scrollTop = 0;
+        }
+    },
+
     showShutdownScreen: function (title, message) {
         const existing = document.getElementById("dd-shutdown-overlay");
         if (existing) {

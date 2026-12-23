@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using DiffusionDeck.Database.Models;
 using SQLite;
@@ -13,6 +14,41 @@ public partial class DataStore
     public bool RescanRequired { get; set; }
 
     private SQLiteConnection? _readOnlyConnection;
+    private readonly ConcurrentBag<SQLiteConnection> _readOnlyPool = new();
+    private const int MaxReadOnlyPoolSize = 8;
+    private int _poolGeneration;
+
+    private (SQLiteConnection Connection, int Generation) RentReadonlyConnection()
+    {
+        var generation = Volatile.Read(ref _poolGeneration);
+        if (_readOnlyPool.TryTake(out var pooled))
+        {
+            return (pooled, generation);
+        }
+
+        var conn = new SQLiteConnection(DatabasePath, SQLiteOpenFlags.ReadOnly | SQLiteOpenFlags.FullMutex)
+        {
+            BusyTimeout = TimeSpan.FromSeconds(5.0)
+        };
+        conn.Execute("pragma cache_size=-16000");
+        return (conn, generation);
+    }
+
+    private void ReturnReadonlyConnection(SQLiteConnection db, int generation, bool faulted)
+    {
+        if (!faulted && Volatile.Read(ref _poolGeneration) == generation && _readOnlyPool.Count < MaxReadOnlyPoolSize)
+        {
+            _readOnlyPool.Add(db);
+            return;
+        }
+
+        try
+        {
+            db.Close();
+            db.Dispose();
+        }
+        catch { }
+    }
 
     public SQLiteConnection OpenReadonlyConnection()
     {
@@ -130,6 +166,9 @@ public partial class DataStore
                 db.CreateCompositeIndex<Image>(image => new { image.Unavailable, image.CreatedDate });
                 db.CreateCompositeIndex<Image>(image => new { image.ForDeletion, image.Unavailable, image.CreatedDate });
                 db.CreateCompositeIndex<Image>(image => new { image.NSFW, image.ForDeletion, image.Unavailable, image.CreatedDate });
+                db.CreateCompositeIndex<Image>(image => new { image.FolderId, image.CreatedDate });
+                db.CreateCompositeIndex<Image>(image => new { image.Favorite, image.CreatedDate });
+                db.CreateCompositeIndex<Image>(image => new { image.Type, image.CreatedDate });
 
                 db.CreateIndex<Image>(image => image.Type);
 
@@ -139,6 +178,7 @@ public partial class DataStore
 
                 db.CreateTable<ImageTag>();
                 db.CreateCompositeIndex<ImageTag>(tag => new { tag.ImageId, tag.TagId }, true);
+                db.CreateCompositeIndex<ImageTag>(tag => new { tag.TagId, tag.ImageId });
 
                 db.CreateTable<Album>();
                 db.CreateIndex<Album>(album => album.Name, true);
@@ -228,6 +268,18 @@ public partial class DataStore
     {
         lock (_lock)
         {
+            Interlocked.Increment(ref _poolGeneration);
+
+            while (_readOnlyPool.TryTake(out var pooled))
+            {
+                try
+                {
+                    pooled.Close();
+                    pooled.Dispose();
+                }
+                catch { }
+            }
+
             if (_readOnlyConnection != null)
             {
                 _readOnlyConnection.Close();

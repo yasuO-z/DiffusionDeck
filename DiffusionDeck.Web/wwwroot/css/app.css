@@ -132,13 +132,83 @@ html, body {
     background: rgba(124, 77, 255, 0.85);
 }
 
+.dt-thumb-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        110deg,
+        rgba(128, 128, 128, 0.06) 25%,
+        rgba(255, 255, 255, 0.14) 50%,
+        rgba(128, 128, 128, 0.06) 75%
+    );
+    background-size: 200% 100%;
+    animation: dt-thumb-shimmer 1.35s linear infinite;
+    z-index: 1;
+    pointer-events: none;
+}
+
+.dt-thumb-card::after {
+    content: "";
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    border: 2.5px solid rgba(255, 255, 255, 0.18);
+    border-top-color: rgba(124, 77, 255, 0.85);
+    animation: dt-thumb-spin 0.8s linear infinite;
+    z-index: 1;
+    pointer-events: none;
+}
+
+.dt-thumb-card.thumb-loaded::before,
+.dt-thumb-card.thumb-loaded::after,
+.dt-thumb-card.thumb-error::before,
+.dt-thumb-card.thumb-error::after {
+    display: none;
+    animation: none;
+}
+
+.dt-thumb-card.thumb-error {
+    background: rgba(244, 67, 54, 0.08);
+}
+
+@keyframes dt-thumb-shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+}
+
+@keyframes dt-thumb-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dt-thumb-card::before {
+        animation: none;
+    }
+    .dt-thumb-card::after {
+        animation-duration: 2.4s;
+    }
+}
+
 .dt-thumb-img {
     width: 100%;
     height: 100%;
     object-fit: cover;
     display: block;
     user-select: none;
-    transition: filter 0.15s ease;
+    position: relative;
+    z-index: 2;
+    opacity: 0;
+    transition: opacity 0.16s ease-out, filter 0.15s ease;
+}
+
+.dt-thumb-img.is-loaded {
+    opacity: 1;
+}
+
+.dt-thumb-img.is-error {
+    opacity: 0;
 }
 
 .dt-thumb-img.nsfw-blur {
@@ -153,6 +223,7 @@ html, body {
     display: flex;
     gap: 4px;
     pointer-events: none;
+    z-index: 3;
 }
 
 .dt-badge {
@@ -182,6 +253,7 @@ html, body {
     font-size: 11px;
     font-weight: 600;
     pointer-events: none;
+    z-index: 3;
 }
 
 .dt-thumb-filename {
@@ -196,6 +268,7 @@ html, body {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    z-index: 3;
 }
 
 .dt-footer {

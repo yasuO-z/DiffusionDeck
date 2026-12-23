@@ -86,25 +86,143 @@ public static class QueryCombiner
         return (query, bindings);
     }
 
+    public static bool TryBuildDirectQuery(
+        QueryOptions options,
+        string imageAlias,
+        out string joinClause,
+        out string whereClause,
+        out List<object> bindings)
+    {
+        joinClause = string.Empty;
+        whereClause = string.Empty;
+        bindings = [];
+
+        if (options.Filter?.IsEmpty is false)
+        {
+            return false;
+        }
+
+        if (options.Models is { Count: > 0 })
+        {
+            return false;
+        }
+
+        var whereClauses = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(options.Query))
+        {
+            var trimmed = options.Query.Trim();
+            if (trimmed.StartsWith("type:", StringComparison.OrdinalIgnoreCase))
+            {
+                var typeValue = trimmed[5..].Trim();
+                if (string.Equals(typeValue, "video", StringComparison.OrdinalIgnoreCase))
+                {
+                    whereClauses.Add($"({imageAlias}.Type = ?)");
+                    bindings.Add((int)ImageType.Video);
+                }
+                else if (string.Equals(typeValue, "image", StringComparison.OrdinalIgnoreCase))
+                {
+                    whereClauses.Add($"({imageAlias}.Type = ?)");
+                    bindings.Add((int)ImageType.Image);
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        switch (options.SearchView)
+        {
+            case SearchView.Search:
+                break;
+            case SearchView.Favorites:
+                whereClauses.Add($"({imageAlias}.Favorite = 1)");
+                break;
+            case SearchView.Deleted:
+                whereClauses.Add($"({imageAlias}.ForDeletion = 1)");
+                break;
+            case SearchView.Unavailable:
+                whereClauses.Add($"({imageAlias}.Unavailable = 1)");
+                break;
+            case SearchView.Folder:
+                if (string.IsNullOrWhiteSpace(options.Folder))
+                {
+                    return false;
+                }
+                joinClause = $"INNER JOIN Folder f ON f.Id = {imageAlias}.FolderId";
+                whereClauses.Add("(f.Path = ?)");
+                bindings.Add(options.Folder!);
+                break;
+            default:
+                return false;
+        }
+
+        if (options.AlbumIds is { Count: > 0 })
+        {
+            var placeholders = string.Join(",", options.AlbumIds.Select(_ => "?"));
+            whereClauses.Add($"EXISTS (SELECT 1 FROM AlbumImage ai WHERE ai.ImageId = {imageAlias}.Id AND ai.AlbumId IN ({placeholders}))");
+            bindings.AddRange(options.AlbumIds.Cast<object>());
+        }
+
+        if (options.TagIds is { Count: > 0 })
+        {
+            switch (options.TagsMode)
+            {
+                case TagsMode.OR:
+                {
+                    var placeholders = string.Join(",", options.TagIds.Select(_ => "?"));
+                    whereClauses.Add($"EXISTS (SELECT 1 FROM ImageTag it WHERE it.ImageId = {imageAlias}.Id AND it.TagId IN ({placeholders}))");
+                    bindings.AddRange(options.TagIds.Cast<object>());
+                    break;
+                }
+                case TagsMode.AND:
+                {
+                    foreach (var tagId in options.TagIds)
+                    {
+                        whereClauses.Add($"EXISTS (SELECT 1 FROM ImageTag it WHERE it.ImageId = {imageAlias}.Id AND it.TagId = ?)");
+                        bindings.Add(tagId);
+                    }
+                    break;
+                }
+            }
+        }
+
+        var initialWhere = GetInitialWhereClause(imageAlias, options);
+        if (initialWhere.Length > 0)
+        {
+            whereClauses.Add(initialWhere);
+        }
+
+        whereClause = string.Join(" AND ", whereClauses);
+        return true;
+    }
+
     public static (string Query, IEnumerable<object> Bindings) Parse(QueryOptions options)
     {
         var (rWhereClause, rBindings, rJoins, rTextPrompt) = QueryBuilder.ParseParameters(options.Query ?? string.Empty);
-
+        var rJoinList = rJoins as ICollection<object> ?? [.. rJoins];
         var where0Clause = rWhereClause is { Length: > 0 } ? $" WHERE {rWhereClause}" : "";
-
-        var query0 = $"SELECT m1.Id FROM Image m1 {string.Join(' ', rJoins)} {where0Clause}";
+        var query0 = $"SELECT m1.Id FROM Image m1 {string.Join(' ', rJoinList)} {where0Clause}";
+        bool hasParamFilter = rWhereClause.Length > 0 || rJoinList.Count > 0;
 
         var (qWhereClause, qBindings, qJoins, qTextPrompt) = QueryBuilder.Parse(rTextPrompt);
-
+        var qJoinList = qJoins as ICollection<object> ?? [.. qJoins];
         var where1Clause = qWhereClause is { Length: > 0 } ? $" WHERE {qWhereClause}" : "";
-
-        var query = $"SELECT m1.Id FROM Image m1 {string.Join(' ', qJoins)} {where1Clause}";
-
+        var query = $"SELECT m1.Id FROM Image m1 {string.Join(' ', qJoinList)} {where1Clause}";
         var bindings = qBindings;
+
+        bool hasRawSearch = qTextPrompt is { Length: > 0 } && options.SearchRawData;
+        bool hasNodeSearch = qTextPrompt is { Length: > 0 } && (options.SearchAllProperties || options.SearchNodes);
+        bool hasTextFilter = qWhereClause.Length > 0 || qJoinList.Count > 0 || hasRawSearch || hasNodeSearch;
 
         (query, bindings) = SearchRawData(qTextPrompt, query, bindings, options);
 
-        if (qTextPrompt is { Length: > 0 } && (options.SearchAllProperties || options.SearchNodes))
+        if (hasNodeSearch)
         {
             var (pQuery, pBindings) = ComfyUIQueryBuilder.Parse(qTextPrompt, options);
 
@@ -114,10 +232,17 @@ public static class QueryCombiner
             bindings = bindings.Concat(pBindings);
         }
 
-        query += " INTERSECT " +
-                 $"{query0}";
-
-        bindings = bindings.Concat(rBindings);
+        if (hasParamFilter && hasTextFilter)
+        {
+            query += " INTERSECT " +
+                     $"{query0}";
+            bindings = bindings.Concat(rBindings);
+        }
+        else if (hasParamFilter)
+        {
+            query = query0;
+            bindings = rBindings;
+        }
 
         ApplyFilters(ref query, ref bindings, options);
 
@@ -133,33 +258,41 @@ public static class QueryCombiner
         }
 
         var (rWhereClause, rBindings, rJoins) = QueryBuilder.PreFilter(filter);
-
+        var rJoinList = rJoins as ICollection<object> ?? [.. rJoins];
         var where0Clause = rWhereClause is { Length: > 0 } ? $" WHERE {rWhereClause}" : "";
-
-        var query0 = $"SELECT m1.Id FROM Image m1 {string.Join(' ', rJoins)} {where0Clause}";
+        var query0 = $"SELECT m1.Id FROM Image m1 {string.Join(' ', rJoinList)} {where0Clause}";
+        bool hasPreFilter = rWhereClause.Length > 0 || rJoinList.Count > 0;
 
         var (qWhereClause, qBindings, qJoins) = QueryBuilder.Filter(filter);
-
+        var qJoinList = qJoins as ICollection<object> ?? [.. qJoins];
         var where1Clause = qWhereClause is { Length: > 0 } ? $" WHERE {qWhereClause}" : "";
-
-        var query = $"SELECT m1.Id FROM Image m1 {string.Join(' ', qJoins)} {where1Clause}";
-
+        var query = $"SELECT m1.Id FROM Image m1 {string.Join(' ', qJoinList)} {where1Clause}";
         var bindings = qBindings;
+        bool hasMainFilter = qWhereClause.Length > 0 || qJoinList.Count > 0;
 
-        if (ComfyUIQueryBuilder.HasActiveNodeFilters(filter))
+        bool hasNodeFilters = ComfyUIQueryBuilder.HasActiveNodeFilters(filter);
+        if (hasNodeFilters)
         {
             var (pQuery, pBindings) = ComfyUIQueryBuilder.Filter(filter);
 
-            query = (where1Clause.Length > 0 ? query + " INTERSECT " : "") +
+            query = (hasMainFilter ? query + " INTERSECT " : "") +
                      $"SELECT Id FROM ({pQuery})";
 
             bindings = bindings.Concat(pBindings);
+            hasMainFilter = true;
         }
 
-        query += " INTERSECT " +
-                 $"{query0}";
-
-        bindings = bindings.Concat(rBindings);
+        if (hasPreFilter && hasMainFilter)
+        {
+            query += " INTERSECT " +
+                     $"{query0}";
+            bindings = bindings.Concat(rBindings);
+        }
+        else if (hasPreFilter)
+        {
+            query = query0;
+            bindings = rBindings;
+        }
 
         ApplyFilters(ref query, ref bindings, options);
 

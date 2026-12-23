@@ -144,6 +144,8 @@ builder.Services.AddSingleton(dataStore);
 builder.Services.AddSingleton<SettingsService>();
 builder.Services.AddSingleton<LocalizationService>();
 builder.Services.AddSingleton<ThumbnailService>();
+builder.Services.AddSingleton<ThumbnailPrefetchService>();
+builder.Services.AddSingleton<ThumbnailPerformanceTracker>();
 builder.Services.AddSingleton<ScanService>();
 builder.Services.AddSingleton<MaintenanceService>();
 builder.Services.AddSingleton<FileTransferService>();
@@ -188,31 +190,99 @@ contentTypeProvider.Mappings[".mkv"] = "video/x-matroska";
 // Health check
 app.MapGet("/health", () => Results.Ok(new { status = "ok", version = AppInfo.VersionString, db = AppInfo.DatabasePath, log = sessionLogWriter.LogFilePath }));
 
-// Thumbnail streaming endpoint (ImageSharp / ffmpeg + disk cache)
+// Thumbnail streaming endpoint (SkiaSharp / ffmpeg + disk cache)
 app.MapGet("/api/images/{id:int}/thumb", async (
     int id,
     int? size,
     DataStore ds,
     ThumbnailService thumbs,
+    ThumbnailPerformanceTracker thumbPerf,
     ILoggerFactory loggerFactory,
     HttpContext httpContext,
     CancellationToken ct) =>
 {
-    var image = ds.GetImage(id);
-    if (image == null || string.IsNullOrEmpty(image.Path))
-    {
-        return Results.NotFound();
-    }
+    bool debugPerf = thumbPerf.IsEnabled;
+    thumbs.BeginForegroundRequest();
+    int inFlight = debugPerf ? thumbPerf.BeginRequest() : 0;
+    long tReq0 = debugPerf ? Stopwatch.GetTimestamp() : 0;
+    long dbTicks = 0;
+    ThumbnailTiming? timing = debugPerf ? new ThumbnailTiming() : null;
+    ThumbnailLookupStatus? lookupStatus = null;
+    bool cancelled = false;
+    string? imagePath = null;
 
-    var thumbPath = await thumbs.GetOrCreateThumbnailPathAsync(image.Path, image.Type, size ?? 256, ct);
-    if (thumbPath == null)
+    try
     {
-        loggerFactory.CreateLogger("MediaApi").LogWarning("Thumbnail unavailable for id={Id} path={Path}", id, image.Path);
-        return Results.NotFound();
-    }
+        long tDb0 = debugPerf ? Stopwatch.GetTimestamp() : 0;
+        var info = ds.GetImageThumbnailInfo(id);
+        if (debugPerf) dbTicks = Stopwatch.GetTimestamp() - tDb0;
 
-    httpContext.Response.Headers.CacheControl = "public, max-age=86400";
-    return Results.File(thumbPath, "image/webp");
+        if (info == null || string.IsNullOrEmpty(info.Path))
+        {
+            return Results.NotFound();
+        }
+
+        imagePath = info.Path;
+
+        var result = await thumbs.GetOrCreateThumbnailFromMetadataAsync(
+            info.Path,
+            info.Type,
+            info.ModifiedDate.Ticks,
+            info.FileSize,
+            size ?? ThumbnailService.DefaultCacheSize,
+            ct,
+            timing);
+
+        lookupStatus = result.Status;
+
+        if (result.Status == ThumbnailLookupStatus.SourceMissing)
+        {
+            if (!info.Unavailable)
+            {
+                var rootPath = ds.GetFolderPath(info.RootFolderId);
+                bool rootOnline = string.IsNullOrEmpty(rootPath) || Directory.Exists(rootPath);
+                if (rootOnline)
+                {
+                    ds.SetUnavailable([id], true);
+                    loggerFactory.CreateLogger("MediaApi").LogInformation("Auto-marked missing media id={Id} path={Path} as Unavailable", id, info.Path);
+                }
+            }
+            return Results.NotFound();
+        }
+
+        if (result.Status != ThumbnailLookupStatus.Found || result.CachePath == null)
+        {
+            loggerFactory.CreateLogger("MediaApi").LogWarning("Thumbnail unavailable for id={Id} path={Path}", id, info.Path);
+            return Results.NotFound();
+        }
+
+        httpContext.Response.Headers.CacheControl = "public, max-age=86400";
+        return Results.File(result.CachePath, "image/webp");
+    }
+    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+    {
+        cancelled = true;
+        throw;
+    }
+    finally
+    {
+        thumbs.EndForegroundRequest();
+        if (debugPerf)
+        {
+            long totalTicks = Stopwatch.GetTimestamp() - tReq0;
+            thumbPerf.CompleteRequest(
+                id,
+                imagePath,
+                httpContext.Request.Protocol,
+                lookupStatus,
+                cancelled,
+                totalTicks,
+                dbTicks,
+                0,
+                timing,
+                inFlight);
+        }
+    }
 });
 
 // Full image / video streaming endpoint (with HTTP Range support for video seek)

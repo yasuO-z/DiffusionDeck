@@ -131,21 +131,92 @@ ORDER BY ImageCount DESC");
             return whereClauses.Count > 0 ? $" WHERE {whereExpression}" : "";
         }
 
+        public class ImageThumbnailInfo
+        {
+            public int Id { get; set; }
+            public int RootFolderId { get; set; }
+            public string Path { get; set; } = string.Empty;
+            public ImageType Type { get; set; }
+            public DateTime ModifiedDate { get; set; }
+            public long FileSize { get; set; }
+            public bool Unavailable { get; set; }
+        }
+
+        public ImageThumbnailInfo? GetImageThumbnailInfo(int id)
+        {
+            var (db, gen) = RentReadonlyConnection();
+            bool faulted = false;
+            try
+            {
+                return db.FindWithQuery<ImageThumbnailInfo>(
+                    "SELECT Id, RootFolderId, Path, Type, ModifiedDate, FileSize, Unavailable FROM Image WHERE Id = ? LIMIT 1",
+                    id);
+            }
+            catch
+            {
+                faulted = true;
+                throw;
+            }
+            finally
+            {
+                ReturnReadonlyConnection(db, gen, faulted);
+            }
+        }
+
+        public string? GetFolderPath(int folderId)
+        {
+            if (folderId <= 0) return null;
+
+            var (db, gen) = RentReadonlyConnection();
+            bool faulted = false;
+            try
+            {
+                return db.ExecuteScalar<string?>("SELECT Path FROM Folder WHERE Id = ? LIMIT 1", folderId);
+            }
+            catch
+            {
+                faulted = true;
+                throw;
+            }
+            finally
+            {
+                ReturnReadonlyConnection(db, gen, faulted);
+            }
+        }
+
         public CountSize CountAndFileSizeEx(QueryOptions options)
         {
-            var db = OpenReadonlyConnection();
+            var (db, gen) = RentReadonlyConnection();
+            bool faulted = false;
+            try
+            {
+                if (QueryCombiner.TryBuildDirectQuery(options, "main", out var directJoin, out var directWhere, out var directBindings))
+                {
+                    var directWhereSql = directWhere.Length > 0 ? $"WHERE {directWhere}" : "";
+                    var directCountSize = db.Query<CountSize>(
+                        $"SELECT COUNT(*) AS Total, COALESCE(SUM(main.FileSize), 0) AS Size FROM Image main {directJoin} {directWhereSql}",
+                        [.. directBindings]);
+                    return directCountSize[0];
+                }
 
-            var q = QueryCombiner.ParseEx(options);
-
-            var whereClause = QueryCombiner.GetInitialWhereClause("main", options);
-
-            var join = $"INNER JOIN ({q.Query}) sub ON main.Id = sub.Id";
-
-            var where = whereClause.Length > 0 ? $"WHERE {whereClause}" : "";
-
-            var countSize = db.Query<CountSize>($"SELECT COUNT(*) AS Total, COALESCE(SUM(FileSize), 0) AS Size FROM Image main {join} {where}", [.. q.Bindings]);
-
-            return countSize[0];
+                var q = QueryCombiner.ParseEx(options);
+                var whereClause = QueryCombiner.GetInitialWhereClause("main", options);
+                var join = $"INNER JOIN ({q.Query}) sub ON main.Id = sub.Id";
+                var where = whereClause.Length > 0 ? $"WHERE {whereClause}" : "";
+                var countSize = db.Query<CountSize>(
+                    $"SELECT COUNT(*) AS Total, COALESCE(SUM(main.FileSize), 0) AS Size FROM Image main {join} {where}",
+                    [.. q.Bindings]);
+                return countSize[0];
+            }
+            catch
+            {
+                faulted = true;
+                throw;
+            }
+            finally
+            {
+                ReturnReadonlyConnection(db, gen, faulted);
+            }
         }
 
         public Image GetImage(int id)
@@ -174,40 +245,101 @@ ORDER BY ImageCount DESC");
             }
         }
 
-        const string columns = "Favorite, ForDeletion, Rating, AestheticScore, CreatedDate, NSFW, HasError, Type";
+        const string columns = "main.Favorite, main.ForDeletion, main.Rating, main.AestheticScore, main.CreatedDate, main.NSFW, main.HasError, main.Type";
+
+        public List<ImageThumbnailInfo> SearchThumbnailInfosEx(QueryOptions options, Sorting sorting, Paging? paging = null)
+        {
+            var (db, gen) = RentReadonlyConnection();
+            bool faulted = false;
+            try
+            {
+                var (sortField, sortDir) = sorting;
+                var orderByExpr = sortField == "RANDOM()" ? "RANDOM()" : $"main.{sortField}";
+                var page = paging != null ? " LIMIT ? OFFSET ?" : "";
+                const string thumbColumns = "main.Id, main.RootFolderId, main.Path, main.Type, main.ModifiedDate, main.FileSize, main.Unavailable";
+
+                if (QueryCombiner.TryBuildDirectQuery(options, "main", out var directJoin, out var directWhere, out var directBindings))
+                {
+                    if (paging != null)
+                    {
+                        directBindings.Add(paging.PageSize);
+                        directBindings.Add(paging.Offset);
+                    }
+
+                    var directWhereSql = directWhere.Length > 0 ? $"WHERE {directWhere}" : "";
+                    return db.Query<ImageThumbnailInfo>(
+                        $"SELECT {thumbColumns} FROM Image main {directJoin} {directWhereSql} ORDER BY {orderByExpr} {sortDir}{page}",
+                        [.. directBindings]);
+                }
+
+                var q = QueryCombiner.ParseEx(options);
+                var whereClause = QueryCombiner.GetInitialWhereClause("main", options);
+                var join = $"INNER JOIN ({q.Query}) sub ON main.Id = sub.Id";
+                var where = whereClause.Length > 0 ? $"WHERE {whereClause}" : "";
+                var bindings = paging != null
+                    ? q.Bindings.Concat([paging.PageSize, paging.Offset])
+                    : q.Bindings;
+
+                return db.Query<ImageThumbnailInfo>(
+                    $"SELECT {thumbColumns} FROM Image main {join} {where} ORDER BY {orderByExpr} {sortDir}{page}",
+                    [.. bindings]);
+            }
+            catch
+            {
+                faulted = true;
+                throw;
+            }
+            finally
+            {
+                ReturnReadonlyConnection(db, gen, faulted);
+            }
+        }
 
         public IEnumerable<ImageView> SearchEx(QueryOptions options, Sorting sorting, Paging? paging = null)
         {
-            var db = OpenReadonlyConnection();
-
-            var q = QueryCombiner.ParseEx(options);
-
-            var whereClause = QueryCombiner.GetInitialWhereClause("main", options);
-
-            var join = $"INNER JOIN ({q.Query}) sub ON main.Id = sub.Id";
-
-            var where = whereClause.Length > 0 ? $"WHERE {whereClause}" : "";
-
-            var bindings = q.Bindings;
-
-            var page = "";
-
-            if (paging != null)
+            var (db, gen) = RentReadonlyConnection();
+            bool faulted = false;
+            try
             {
-                page = " LIMIT ? OFFSET ?";
-                bindings = bindings.Concat([paging.PageSize, paging.Offset]);
+                var (sortField, sortDir) = sorting;
+                var orderByExpr = sortField == "RANDOM()" ? "RANDOM()" : $"main.{sortField}";
+                var page = paging != null ? " LIMIT ? OFFSET ?" : "";
+
+                if (QueryCombiner.TryBuildDirectQuery(options, "main", out var directJoin, out var directWhere, out var directBindings))
+                {
+                    if (paging != null)
+                    {
+                        directBindings.Add(paging.PageSize);
+                        directBindings.Add(paging.Offset);
+                    }
+
+                    var directWhereSql = directWhere.Length > 0 ? $"WHERE {directWhere}" : "";
+                    return db.Query<ImageView>(
+                        $"SELECT main.Id, main.Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {directJoin} {directWhereSql} ORDER BY {orderByExpr} {sortDir}{page}",
+                        [.. directBindings]);
+                }
+
+                var q = QueryCombiner.ParseEx(options);
+                var whereClause = QueryCombiner.GetInitialWhereClause("main", options);
+                var join = $"INNER JOIN ({q.Query}) sub ON main.Id = sub.Id";
+                var where = whereClause.Length > 0 ? $"WHERE {whereClause}" : "";
+                var bindings = paging != null
+                    ? q.Bindings.Concat([paging.PageSize, paging.Offset])
+                    : q.Bindings;
+
+                return db.Query<ImageView>(
+                    $"SELECT main.Id, main.Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {join} {where} ORDER BY {orderByExpr} {sortDir}{page}",
+                    [.. bindings]);
             }
-
-            var (sortField, sortDir) = sorting;
-
-            var images = db.Query<ImageView>($"SELECT main.Id, Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {join} {where} ORDER BY {sortField} {sortDir} {page}", [.. bindings]);
-
-            foreach (var image in images)
+            catch
             {
-                yield return image;
+                faulted = true;
+                throw;
             }
-
-            //db.Close();
+            finally
+            {
+                ReturnReadonlyConnection(db, gen, faulted);
+            }
         }
 
         public IEnumerable<ImageView> Search(Filter filter, QueryOptions options, Sorting sorting, Paging? paging = null)
@@ -233,8 +365,9 @@ ORDER BY ImageCount DESC");
             }
 
             var (sortField, sortDir) = sorting;
+            var orderByExpr = sortField == "RANDOM()" ? "RANDOM()" : $"main.{sortField}";
 
-            var images = db.Query<ImageView>($"SELECT main.Id, Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {join} {where} ORDER BY {sortField} {sortDir} {page}", [.. bindings]);
+            var images = db.Query<ImageView>($"SELECT main.Id, main.Path, {columns}, (SELECT COUNT(1) FROM AlbumImage WHERE ImageId = main.Id) AS AlbumCount FROM Image main {join} {where} ORDER BY {orderByExpr} {sortDir} {page}", [.. bindings]);
 
             foreach (var image in images)
             {

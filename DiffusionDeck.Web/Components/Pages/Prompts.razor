@@ -3,6 +3,7 @@
 @inject SettingsService SettingsService
 @inject LocalizationService L
 @inject IPlatformBridge PlatformBridge
+@inject IJSRuntime JS
 @inject IDialogService DialogService
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
@@ -99,7 +100,7 @@
                 </MudText>
             </div>
 
-            <div class="dt-prompts-list">
+            <div class="dt-prompts-list" @ref="_promptsListElement">
                 @if (_prompts.Count == 0)
                 {
                     <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="height:100%; opacity:0.75;" Spacing="1">
@@ -198,7 +199,7 @@
                     <div class="dt-prompt-box" style="max-height:110px;">@_selectedPrompt.Prompt</div>
                 </div>
 
-                <div class="dt-grid-scroll">
+                <div class="dt-grid-scroll" @ref="_mediaGridScrollElement">
                     @if (_matchingMedia.Count == 0)
                     {
                         <MudText Typo="Typo.body2" Color="Color.Secondary" Class="pa-4">
@@ -214,11 +215,15 @@
                                 var item = _matchingMedia[idx];
                                 var shouldBlur = item.NSFW && _blurNsfw;
 
-                                <div class="dt-thumb-card"
+                                <div @key="item.Id"
+                                     class="dt-thumb-card"
                                      @onclick="@(() => OpenPreviewAsync(idx))">
-                                    <img src="@MediaUrl.Thumb(item.Id, item.Path, 224)"
+                                    <img src="@MediaUrl.Thumb(item.Id, item.Path, ThumbnailService.DefaultCacheSize)"
                                          alt="@Path.GetFileName(item.Path)"
                                          loading="lazy"
+                                         decoding="async"
+                                         onload="window.dtBridge.onThumbLoad(this)"
+                                         onerror="window.dtBridge.onThumbError(this)"
                                          class="dt-thumb-img @(shouldBlur ? "nsfw-blur" : "")" />
 
                                     @if (item.Type == ImageType.Video)
@@ -288,6 +293,11 @@
     private int _mediaPage = 1;
     private int _mediaTotalPages = 1;
     private int _mediaTotalCount;
+    private bool _needsThumbSync;
+    private ElementReference _promptsListElement;
+    private ElementReference _mediaGridScrollElement;
+    private bool _needsPromptsScrollToTop;
+    private bool _needsMediaScrollToTop;
 
     private int PromptTotalPages => Math.Max(1, (int)Math.Ceiling(_prompts.Count / (double)PromptPageSize));
     private IEnumerable<UsedPrompt> PagedPrompts => _prompts.Skip((_promptPage - 1) * PromptPageSize).Take(PromptPageSize);
@@ -388,6 +398,40 @@
             s.HideUnavailable,
             MediaPageSize,
             (_mediaPage - 1) * MediaPageSize);
+        _needsThumbSync = _matchingMedia.Count > 0;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_needsPromptsScrollToTop)
+        {
+            _needsPromptsScrollToTop = false;
+            try
+            {
+                await JS.InvokeVoidAsync("dtBridge.scrollToTop", _promptsListElement);
+            }
+            catch { }
+        }
+
+        if (_needsMediaScrollToTop)
+        {
+            _needsMediaScrollToTop = false;
+            try
+            {
+                await JS.InvokeVoidAsync("dtBridge.scrollToTop", _mediaGridScrollElement);
+            }
+            catch { }
+        }
+
+        if (_needsThumbSync)
+        {
+            _needsThumbSync = false;
+            try
+            {
+                await JS.InvokeVoidAsync("dtBridge.syncLoadedThumbs");
+            }
+            catch { }
+        }
     }
 
     private void HandleSearchKeyDown(KeyboardEventArgs e)
@@ -425,11 +469,13 @@
     private void OnPromptPageChanged(int page)
     {
         _promptPage = page;
+        _needsPromptsScrollToTop = true;
     }
 
     private void OnMediaPageChanged(int page)
     {
         _mediaPage = page;
+        _needsMediaScrollToTop = true;
         LoadMatchingMedia();
     }
 

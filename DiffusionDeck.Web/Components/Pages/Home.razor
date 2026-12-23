@@ -8,8 +8,10 @@
 @inject MaintenanceService MaintenanceService
 @inject FileTransferService FileTransferService
 @inject UnavailableFilesService UnavailableFilesService
+@inject ThumbnailPrefetchService ThumbnailPrefetch
 @inject ILocalOsService LocalOs
 @inject IPlatformBridge PlatformBridge
+@inject IJSRuntime JS
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject ILogger<Home> UiLogger
@@ -655,7 +657,7 @@
                 </div>
             }
 
-            <div class="dt-grid-scroll">
+            <div class="dt-grid-scroll" @ref="_gridScrollElement">
                 @if (_images.Count == 0)
                 {
                     <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="height:100%; opacity:0.8;" Spacing="2">
@@ -687,7 +689,8 @@
                             var isSelected = isChecked || _selectedImage?.Id == item.Id;
                             var shouldBlur = item.NSFW && _blurNsfw;
 
-                            <div class="dt-thumb-card @(isSelected ? "selected" : "")"
+                            <div @key="item.Id"
+                                 class="dt-thumb-card @(isSelected ? "selected" : "")"
                                  @onclick="@(e => OnThumbClick(e, idx))"
                                  @ondblclick="@(() => OpenPreviewAsync(idx))">
                                 <button type="button"
@@ -697,9 +700,12 @@
                                         @onclick:stopPropagation="true">
                                     @(isChecked ? "✓" : "")
                                 </button>
-                                <img src="@MediaUrl.Thumb(item.Id, item.Path, _thumbnailSize)"
+                                <img src="@MediaUrl.Thumb(item.Id, item.Path, ThumbnailService.DefaultCacheSize)"
                                      alt="@Path.GetFileName(item.Path)"
                                      loading="lazy"
+                                     decoding="async"
+                                     onload="window.dtBridge.onThumbLoad(this)"
+                                     onerror="window.dtBridge.onThumbError(this)"
                                      class="dt-thumb-img @(shouldBlur ? "nsfw-blur" : "")" />
 
                                 @if (item.Type == ImageType.Video)
@@ -1197,9 +1203,16 @@
     private int _totalPages = 1;
     private int _totalCount;
     private long _totalSize;
+    private bool _hasValidCount;
     private int _unavailableCount;
     private int _pendingWatchChanges;
     private bool _isPreviewOpen;
+    private long _lastQueryEndTimestamp;
+    private int _lastQueryItemCount;
+    private bool _logNextRenderPerf;
+    private bool _needsThumbSync;
+    private ElementReference _gridScrollElement;
+    private bool _needsScrollToTop;
 
     [SupplyParameterFromQuery(Name = "q")]
     public string? InitialQuery { get; set; }
@@ -1228,12 +1241,75 @@
         MaintenanceService.OnDataReset += HandleDataReset;
         L.OnLanguageChanged += HandleLanguageChanged;
 
-        LoadFolderTree();
-        LoadAlbums();
-        LoadTags();
-        LoadSavedQueries();
-        RefreshUnavailableCount();
-        RunQuery();
+        if (UiLogger.IsEnabled(LogLevel.Debug))
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            LoadFolderTree();
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            LoadAlbums();
+            long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+            LoadTags();
+            long t3 = System.Diagnostics.Stopwatch.GetTimestamp();
+            LoadSavedQueries();
+            long t4 = System.Diagnostics.Stopwatch.GetTimestamp();
+            RefreshUnavailableCount();
+            long t5 = System.Diagnostics.Stopwatch.GetTimestamp();
+            RunQuery();
+            long t6 = System.Diagnostics.Stopwatch.GetTimestamp();
+            UiLogger.LogDebug(
+                "[QueryPerf] Home.OnInitialized total={TotalMs:F1}ms (folders={FoldersMs:F1}ms, albums={AlbumsMs:F1}ms, tags={TagsMs:F1}ms, savedQueries={QueriesMs:F1}ms, unavail={UnavailMs:F1}ms, runQuery={QueryMs:F1}ms)",
+                (t6 - t0) * 1000.0 / freq,
+                (t1 - t0) * 1000.0 / freq,
+                (t2 - t1) * 1000.0 / freq,
+                (t3 - t2) * 1000.0 / freq,
+                (t4 - t3) * 1000.0 / freq,
+                (t5 - t4) * 1000.0 / freq,
+                (t6 - t5) * 1000.0 / freq);
+        }
+        else
+        {
+            LoadFolderTree();
+            LoadAlbums();
+            LoadTags();
+            LoadSavedQueries();
+            RefreshUnavailableCount();
+            RunQuery();
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (_logNextRenderPerf && UiLogger.IsEnabled(LogLevel.Debug))
+        {
+            _logNextRenderPerf = false;
+            double renderMs = (System.Diagnostics.Stopwatch.GetTimestamp() - _lastQueryEndTimestamp) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            UiLogger.LogDebug("[QueryPerf] Render complete after query: items={Items} firstRender={FirstRender} renderMs={RenderMs:F1}ms",
+                _lastQueryItemCount, firstRender, renderMs);
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_needsScrollToTop)
+        {
+            _needsScrollToTop = false;
+            try
+            {
+                await JS.InvokeVoidAsync("dtBridge.scrollToTop", _gridScrollElement);
+            }
+            catch { }
+        }
+
+        if (_needsThumbSync)
+        {
+            _needsThumbSync = false;
+            try
+            {
+                await JS.InvokeVoidAsync("dtBridge.syncLoadedThumbs");
+            }
+            catch { }
+        }
     }
 
     private void RefreshUnavailableCount()
@@ -1393,18 +1469,30 @@
         };
     }
 
-    private void RunQuery()
+    private void RunQuery(bool recount = true)
     {
         _pendingWatchChanges = 0;
+        bool debugPerf = UiLogger.IsEnabled(LogLevel.Debug);
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        long countTicks = 0;
+        long searchTicks = 0;
+        long postTicks = 0;
+        bool didRecount = false;
         try
         {
             var options = BuildQueryOptions();
             var pageSize = Math.Clamp(SettingsService.Current.PageSize, 20, 500);
-            var countSize = DataStore.CountAndFileSizeEx(options);
-            _totalCount = countSize.Total;
-            _totalSize = countSize.Size;
-            _totalPages = Math.Max(1, (int)Math.Ceiling(_totalCount / (double)pageSize));
+            if (recount || !_hasValidCount)
+            {
+                didRecount = true;
+                long tCount0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                var countSize = DataStore.CountAndFileSizeEx(options);
+                if (debugPerf) countTicks = System.Diagnostics.Stopwatch.GetTimestamp() - tCount0;
+                _totalCount = countSize.Total;
+                _totalSize = countSize.Size;
+                _totalPages = Math.Max(1, (int)Math.Ceiling(_totalCount / (double)pageSize));
+                _hasValidCount = true;
+            }
             _currentPage = Math.Clamp(_currentPage, 1, _totalPages);
 
             var paging = new Paging
@@ -1413,8 +1501,14 @@
                 Offset = (_currentPage - 1) * pageSize
             };
 
-            _images = DataStore.SearchEx(options, new Sorting(_sortBy, _sortDir), paging).ToList();
+            var sorting = new Sorting(_sortBy, _sortDir);
+            long tSearch0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            _images = DataStore.SearchEx(options, sorting, paging).ToList();
+            if (debugPerf) searchTicks = System.Diagnostics.Stopwatch.GetTimestamp() - tSearch0;
+            _needsThumbSync = _images.Count > 0;
+            ThumbnailPrefetch.ScheduleNextPage(options, sorting, _currentPage, _totalPages, pageSize);
 
+            long tPost0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var visibleIds = _images.Select(i => i.Id).ToHashSet();
             _selectedImageIds.RemoveWhere(id => !visibleIds.Contains(id));
             if (_selectedImageIds.Count == 0)
@@ -1436,13 +1530,39 @@
                 _selectedImageAlbums = new();
                 _selectedImageTagIds = new();
             }
+            if (debugPerf) postTicks = System.Diagnostics.Stopwatch.GetTimestamp() - tPost0;
 
             sw.Stop();
-            UiLogger.LogDebug("Search view={View} folder={Folder} query='{Query}' sort={Sort}/{Dir} page={Page}/{Pages} => total={Total} in {ElapsedMs}ms",
-                options.SearchView, options.Folder ?? "-", options.Query ?? "", _sortBy, _sortDir, _currentPage, _totalPages, _totalCount, sw.ElapsedMilliseconds);
+            if (debugPerf)
+            {
+                double freq = System.Diagnostics.Stopwatch.Frequency;
+                bool isDirect = QueryCombiner.TryBuildDirectQuery(options, "main", out _, out _, out _);
+                UiLogger.LogDebug(
+                    "[QueryPerf] view={View} direct={Direct} recount={Recount} page={Page}/{Pages} pageSize={PageSize} returned={Returned} total={Total} | total={TotalMs:F1}ms (count={CountMs:F1}ms, search={SearchMs:F1}ms, post={PostMs:F1}ms) sort={Sort}/{Dir} folder={Folder} query='{Query}'",
+                    options.SearchView,
+                    isDirect,
+                    didRecount,
+                    _currentPage,
+                    _totalPages,
+                    pageSize,
+                    _images.Count,
+                    _totalCount,
+                    sw.Elapsed.TotalMilliseconds,
+                    countTicks * 1000.0 / freq,
+                    searchTicks * 1000.0 / freq,
+                    postTicks * 1000.0 / freq,
+                    _sortBy,
+                    _sortDir,
+                    options.Folder ?? "-",
+                    options.Query ?? "");
+                _lastQueryEndTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                _lastQueryItemCount = _images.Count;
+                _logNextRenderPerf = true;
+            }
         }
         catch (Exception ex)
         {
+            _hasValidCount = false;
             UiLogger.LogError(ex, "Search failed (query='{Query}', folder='{Folder}')", _searchText, _selectedFolderPath);
             Snackbar.Add($"Search error: {ex.Message}", Severity.Error);
         }
@@ -2190,7 +2310,7 @@
         _sortBy = sortBy;
         SettingsService.Update(s => s.SortBy = sortBy);
         _currentPage = 1;
-        RunQuery();
+        RunQuery(recount: false);
     }
 
     private void ToggleSortDirection()
@@ -2198,7 +2318,7 @@
         _sortDir = _sortDir == "Z-A" ? "A-Z" : "Z-A";
         SettingsService.Update(s => s.SortDirection = _sortDir);
         _currentPage = 1;
-        RunQuery();
+        RunQuery(recount: false);
     }
 
     private void OnThumbSizeChanged(int size)
@@ -2216,7 +2336,8 @@
     private void OnPageChanged(int page)
     {
         _currentPage = page;
-        RunQuery();
+        _needsScrollToTop = true;
+        RunQuery(recount: false);
     }
 
     private void OnThumbClick(MouseEventArgs e, int index)
@@ -2687,19 +2808,32 @@
         };
 
         int? closedId = null;
+        var unavailableBefore = _unavailableCount;
         _isPreviewOpen = true;
         try
         {
             var dialog = await DialogService.ShowAsync<PreviewDialog>("Preview", parameters, options);
             var result = await dialog.Result;
+            RefreshUnavailableCount();
+            bool unavailableChanged = _unavailableCount != unavailableBefore;
             if (result is { Canceled: false, Data: int finalIdx } && finalIdx >= 0 && finalIdx < _images.Count)
             {
                 closedId = _images[finalIdx].Id;
+            }
+
+            if (unavailableChanged && _activeView != SearchView.Unavailable && SettingsService.Current.HideUnavailable)
+            {
+                RunQuery(recount: true);
+            }
+
+            if (closedId.HasValue && _images.Exists(i => i.Id == closedId.Value))
+            {
+                var newIdx = _images.FindIndex(i => i.Id == closedId.Value);
                 if (_selectedImageIds.Count <= 1)
                 {
                     _selectedImageIds.Clear();
                     _selectedImageIds.Add(closedId.Value);
-                    _selectionAnchorIndex = finalIdx;
+                    _selectionAnchorIndex = newIdx;
                 }
                 LoadSelectedImageDetails(closedId.Value);
             }
@@ -2719,6 +2853,7 @@
     {
         LoadAlbums();
         LoadTags();
+        RefreshUnavailableCount();
         if (_selectedImage != null)
         {
             _selectedImage = DataStore.GetImage(_selectedImage.Id);
@@ -3251,6 +3386,7 @@
             _activeQueryId = null;
             _videosOnly = false;
             _currentPage = 1;
+            _hasValidCount = false;
             _expandedFolders.Clear();
             LoadFolderTree();
             LoadAlbums();

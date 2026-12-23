@@ -3,6 +3,7 @@
 @inject LocalizationService L
 @inject ILocalOsService LocalOs
 @inject IPlatformBridge PlatformBridge
+@inject ThumbnailService ThumbnailService
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
 @implements IAsyncDisposable
@@ -121,23 +122,59 @@
             <div class="dt-preview-stage">
                 @if (_current != null)
                 {
-                    @if (_current.Type == ImageType.Video)
+                    @if (_isCurrentMissing)
                     {
-                        <video @key="_current.Id"
+                        <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Spacing="2" Style="max-width:560px; padding:24px; text-align:center; color:#eee;">
+                            <MudIcon Icon="@Icons.Material.Outlined.BrokenImage" Color="Color.Warning" Style="font-size:56px;" />
+                            <MudText Typo="Typo.h6">@L["Preview.FileMissingTitle"]</MudText>
+                            <MudText Typo="Typo.body2" Style="opacity:0.8;">@L["Preview.FileMissingDesc"]</MudText>
+                            <MudText Typo="Typo.caption" Style="font-family:monospace; word-break:break-all; opacity:0.65;">@_current.Path</MudText>
+                            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Style="margin-top:4px;">
+                                @L["Preview.MarkedUnavailableNote"]
+                            </MudAlert>
+                            <MudButton Variant="Variant.Outlined"
+                                       Color="Color.Primary"
+                                       StartIcon="@Icons.Material.Filled.Refresh"
+                                       OnClick="RetryCurrentMediaAsync">
+                                @L["Preview.RetryLoad"]
+                            </MudButton>
+                        </MudStack>
+                    }
+                    else if (_isCurrentLoadError)
+                    {
+                        <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Spacing="2" Style="max-width:560px; padding:24px; text-align:center; color:#eee;">
+                            <MudIcon Icon="@Icons.Material.Outlined.ErrorOutline" Color="Color.Error" Style="font-size:56px;" />
+                            <MudText Typo="Typo.h6">@L["Preview.LoadErrorTitle"]</MudText>
+                            <MudText Typo="Typo.body2" Style="opacity:0.8;">@L["Preview.LoadErrorDesc"]</MudText>
+                            <MudText Typo="Typo.caption" Style="font-family:monospace; word-break:break-all; opacity:0.65;">@_current.Path</MudText>
+                            <MudButton Variant="Variant.Outlined"
+                                       Color="Color.Primary"
+                                       StartIcon="@Icons.Material.Filled.Refresh"
+                                       OnClick="RetryCurrentMediaAsync">
+                                @L["Preview.RetryLoad"]
+                            </MudButton>
+                        </MudStack>
+                    }
+                    else if (_current.Type == ImageType.Video)
+                    {
+                        <video @key="@($"{_current.Id}_{_retryToken}")"
                                src="@MediaUrl.Full(_current.Id, _current.Path)"
                                controls
                                autoplay
                                loop="@SettingsService.Current.LoopVideo"
                                playsinline
-                               class="dt-preview-img-fit">
+                               class="dt-preview-img-fit"
+                               @onerror="HandleMediaLoadErrorAsync">
                         </video>
                     }
                     else
                     {
-                        <img src="@MediaUrl.Full(_current.Id, _current.Path)"
+                        <img @key="@($"{_current.Id}_{_retryToken}")"
+                             src="@MediaUrl.Full(_current.Id, _current.Path)"
                              alt="@_current.FileName"
                              class="@(_actualSize ? "dt-preview-img-actual" : "dt-preview-img-fit")"
-                             @onclick="@(() => _actualSize = !_actualSize)" />
+                             @onclick="@(() => _actualSize = !_actualSize)"
+                             @onerror="HandleMediaLoadErrorAsync" />
                     }
                 }
 
@@ -216,6 +253,9 @@
     private List<TagCount> _allTags = new();
     private HashSet<int> _currentTagIds = new();
     private bool _actualSize;
+    private bool _isCurrentMissing;
+    private bool _isCurrentLoadError;
+    private int _retryToken;
 
     protected override void OnInitialized()
     {
@@ -241,6 +281,10 @@
 
     private void LoadCurrent()
     {
+        _isCurrentMissing = false;
+        _isCurrentLoadError = false;
+        _retryToken = 0;
+
         if (_index >= 0 && _index < Items.Count)
         {
             _current = DataStore.GetImage(Items[_index].Id);
@@ -257,6 +301,63 @@
             _currentAlbumIds = new HashSet<int>();
             _currentTagIds = new HashSet<int>();
         }
+    }
+
+    private async Task HandleMediaLoadErrorAsync()
+    {
+        var current = _current;
+        if (current == null) return;
+
+        bool exists = await Task.Run(() => !string.IsNullOrEmpty(current.Path) && File.Exists(current.Path));
+        if (_current?.Id != current.Id) return;
+
+        if (!exists)
+        {
+            _isCurrentMissing = true;
+            if (!current.Unavailable)
+            {
+                DataStore.SetUnavailable([current.Id], true);
+                current.Unavailable = true;
+            }
+            ThumbnailService.InvalidateThumbnail(current.Path, current.ModifiedDate.Ticks, current.FileSize);
+            MediaUrl.Touch(current.Path);
+            await OnMutated.InvokeAsync();
+        }
+        else
+        {
+            _isCurrentLoadError = true;
+        }
+
+        StateHasChanged();
+    }
+
+    private async Task RetryCurrentMediaAsync()
+    {
+        var current = _current;
+        if (current == null) return;
+
+        bool exists = await Task.Run(() => !string.IsNullOrEmpty(current.Path) && File.Exists(current.Path));
+        if (_current?.Id != current.Id) return;
+
+        if (exists)
+        {
+            if (current.Unavailable)
+            {
+                DataStore.SetUnavailable([current.Id], false);
+                current.Unavailable = false;
+            }
+            MediaUrl.Touch(current.Path);
+            _isCurrentMissing = false;
+            _isCurrentLoadError = false;
+            _retryToken++;
+            await OnMutated.InvokeAsync();
+        }
+        else
+        {
+            Snackbar.Add(L["Preview.FileMissingTitle"], Severity.Warning);
+        }
+
+        StateHasChanged();
     }
 
     private void Prev()

@@ -111,4 +111,77 @@ public class QueryCombinerTests : IDisposable
         Assert.False(filter.UseForDeletion);
         Assert.Contains("m1.ForDeletion = 1", sql);
     }
+
+    [Fact]
+    public void TryBuildDirectQuery_HandlesSupportedViewsAndRejectsComplexQueries()
+    {
+        // Empty options -> direct query
+        Assert.True(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions { HideNSFW = true, HideDeleted = true, HideUnavailable = true },
+            "main", out var j1, out var w1, out var b1));
+        Assert.Equal(string.Empty, j1);
+        Assert.Contains("(main.NSFW = 0 OR main.NSFW IS NULL)", w1);
+        Assert.Contains("(main.ForDeletion = 0)", w1);
+        Assert.Contains("(main.Unavailable = 0)", w1);
+        Assert.Empty(b1);
+
+        // Favorites + type:video + Album + Tag AND
+        Assert.True(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions
+            {
+                Query = "type:video",
+                SearchView = SearchView.Favorites,
+                AlbumIds = [3, 4],
+                TagIds = [10, 20],
+                TagsMode = TagsMode.AND
+            },
+            "main", out var j2, out var w2, out var b2));
+        Assert.Equal(string.Empty, j2);
+        Assert.Contains("(main.Type = ?)", w2);
+        Assert.Contains("(main.Favorite = 1)", w2);
+        Assert.Contains("EXISTS (SELECT 1 FROM AlbumImage ai WHERE ai.ImageId = main.Id AND ai.AlbumId IN (?,?))", w2);
+        Assert.Equal(2, w2.Split("EXISTS (SELECT 1 FROM ImageTag it WHERE it.ImageId = main.Id AND it.TagId = ?)").Length - 1);
+        Assert.Equal([(int)ImageType.Video, 3, 4, 10, 20], b2.Select(x => (int)x));
+
+        // Folder + type:image + Tag OR
+        Assert.True(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions
+            {
+                Query = "type: image",
+                SearchView = SearchView.Folder,
+                Folder = "/my/folder",
+                TagIds = [7, 8],
+                TagsMode = TagsMode.OR
+            },
+            "main", out var j3, out var w3, out var b3));
+        Assert.Equal("INNER JOIN Folder f ON f.Id = main.FolderId", j3);
+        Assert.Contains("(f.Path = ?)", w3);
+        Assert.Contains("(main.Type = ?)", w3);
+        Assert.Contains("EXISTS (SELECT 1 FROM ImageTag it WHERE it.ImageId = main.Id AND it.TagId IN (?,?))", w3);
+        Assert.Contains("/my/folder", b3);
+        Assert.Contains((int)ImageType.Image, b3);
+
+        // Deleted & Unavailable views
+        Assert.True(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions { SearchView = SearchView.Deleted },
+            "main", out _, out var wDel, out _));
+        Assert.Contains("(main.ForDeletion = 1)", wDel);
+
+        Assert.True(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions { SearchView = SearchView.Unavailable },
+            "main", out _, out var wUnavail, out _));
+        Assert.Contains("(main.Unavailable = 1)", wUnavail);
+
+        // Unsupported cases -> false
+        Assert.False(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions { Query = "sunset" }, "main", out _, out _, out _));
+        Assert.False(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions { Query = "type:video sunset" }, "main", out _, out _, out _));
+        Assert.False(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions { Filter = new Filter { UseFavorite = true, Favorite = true } }, "main", out _, out _, out _));
+        Assert.False(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions { Models = [new ModelInfo { Name = "m" }] }, "main", out _, out _, out _));
+        Assert.False(QueryCombiner.TryBuildDirectQuery(
+            new QueryOptions { SearchView = SearchView.Folder, Folder = null }, "main", out _, out _, out _));
+    }
 }

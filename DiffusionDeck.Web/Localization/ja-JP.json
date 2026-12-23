@@ -142,6 +142,12 @@
   "Preview.KeysHint": "操作: ←/→ 移動 | F お気に入り | 1-5 評価 | N NSFW | X 削除マーク | Z 拡大 | Esc 閉じる",
   "Preview.FitActual": "画面合わせ / 原寸大 (Z)",
   "Preview.RevealInFolder": "ファイルマネージャで表示",
+  "Preview.FileMissingTitle": "ファイルが見つかりません",
+  "Preview.FileMissingDesc": "ディスク上に元ファイルが見つかりませんでした。移動・削除されたか、ネットワークドライブが未接続の可能性があります。",
+  "Preview.MarkedUnavailableNote": "「見つからないファイル (Unavailable)」としてマークしました。サイドバーから後から復元または DB 削除できます。",
+  "Preview.LoadErrorTitle": "メディアを読み込めませんでした",
+  "Preview.LoadErrorDesc": "ファイルは存在しますが、破損しているかブラウザで再生できない形式の可能性があります。",
+  "Preview.RetryLoad": "再確認",
 
   "Settings.Title": "設定",
   "Settings.Language": "表示言語",

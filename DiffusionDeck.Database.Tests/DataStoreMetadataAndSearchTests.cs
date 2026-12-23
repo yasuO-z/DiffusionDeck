@@ -235,4 +235,112 @@ public class DataStoreMetadataAndSearchTests
         Assert.Single(tds.Store.GetImagesByExactPrompt("blurry lowres", DataStore.PromptSourceKind.NegativePrompt, false, false, false, pageSize: 1, offset: 0));
         Assert.Single(tds.Store.GetImagesByExactPrompt("golden sunset", DataStore.PromptSourceKind.ComfyNode, true, true, true, pageSize: 10, offset: 0));
     }
+
+    [Fact]
+    public async Task ThumbnailInfo_FolderPath_DirectQueryPlans_AndPoolClose()
+    {
+        using var tds = await TempDataStore.CreateAsync();
+        var root = tds.CreateSubDir("root");
+        var sub = tds.CreateSubDir("root/sub");
+        var rootId = tds.Store.AddRootFolder(root, true, true);
+
+        var modDate = new DateTime(2026, 2, 1, 12, 34, 56, DateTimeKind.Utc);
+        var img1 = tds.MakeImage(rootId, root, "a.png", fileSize: 1234, favorite: true, createdDate: new DateTime(2026, 1, 1));
+        img1.ModifiedDate = modDate;
+        img1.Type = ImageType.Image;
+
+        var vid = tds.MakeImage(rootId, sub, "b.mp4", fileSize: 5678, createdDate: new DateTime(2026, 1, 2));
+        vid.Type = ImageType.Video;
+
+        var deleted = tds.MakeImage(rootId, root, "c.png", fileSize: 999, forDeletion: true, createdDate: new DateTime(2026, 1, 3));
+        var unavail = tds.MakeImage(rootId, root, "d.png", fileSize: 111, createdDate: new DateTime(2026, 1, 4));
+
+        tds.SeedImage(img1);
+        tds.SeedImage(vid);
+        tds.SeedImage(deleted);
+        tds.SeedImage(unavail);
+        tds.Store.SetUnavailable([unavail.Id], true);
+
+        // Lightweight thumbnail info & folder path
+        var thumbInfo = tds.Store.GetImageThumbnailInfo(img1.Id);
+        Assert.NotNull(thumbInfo);
+        Assert.Equal(img1.Id, thumbInfo.Id);
+        Assert.Equal(rootId, thumbInfo.RootFolderId);
+        Assert.Equal(img1.Path, thumbInfo.Path);
+        Assert.Equal(ImageType.Image, thumbInfo.Type);
+        Assert.Equal(modDate, thumbInfo.ModifiedDate);
+        Assert.Equal(1234, thumbInfo.FileSize);
+        Assert.False(thumbInfo.Unavailable);
+        Assert.Null(tds.Store.GetImageThumbnailInfo(999999));
+
+        Assert.Equal(root, tds.Store.GetFolderPath(rootId));
+        Assert.Null(tds.Store.GetFolderPath(0));
+        Assert.Null(tds.Store.GetFolderPath(999999));
+
+        // Direct query fast path across views
+        var defaultOpts = new QueryOptions { HideNSFW = true, HideDeleted = true, HideUnavailable = true };
+        Assert.Equal(2, tds.Store.CountAndFileSizeEx(defaultOpts).Total);
+        Assert.Equal(1234 + 5678, tds.Store.CountAndFileSizeEx(defaultOpts).Size);
+        Assert.Equal(2, tds.Store.SearchEx(defaultOpts, new Sorting("Date Created", "Z-A"), new Paging { PageSize = 10, Offset = 0 }).Count());
+
+        var favOpts = new QueryOptions { SearchView = SearchView.Favorites, HideDeleted = true, HideUnavailable = true };
+        Assert.Single(tds.Store.SearchEx(favOpts, new Sorting("Date Created", "Z-A")));
+
+        var delOpts = new QueryOptions { SearchView = SearchView.Deleted };
+        Assert.Single(tds.Store.SearchEx(delOpts, new Sorting("Date Created", "Z-A")));
+
+        var unavailOpts = new QueryOptions { SearchView = SearchView.Unavailable };
+        Assert.Single(tds.Store.SearchEx(unavailOpts, new Sorting("Date Created", "Z-A")));
+
+        var videoOpts = new QueryOptions { Query = "type:video", HideDeleted = true, HideUnavailable = true };
+        Assert.Single(tds.Store.SearchEx(videoOpts, new Sorting("Date Created", "Z-A")));
+
+        var folderOpts = new QueryOptions { SearchView = SearchView.Folder, Folder = sub, HideDeleted = true, HideUnavailable = true };
+        var folderItems = tds.Store.SearchEx(folderOpts, new Sorting("Date Created", "Z-A")).ToList();
+        Assert.Single(folderItems);
+        Assert.Equal(vid.Id, folderItems[0].Id);
+        Assert.Equal(5678, tds.Store.CountAndFileSizeEx(folderOpts).Size);
+
+        // SearchThumbnailInfosEx matches SearchEx ordering and metadata on both direct & fallback paths
+        var directThumbInfos = tds.Store.SearchThumbnailInfosEx(defaultOpts, new Sorting("Date Created", "Z-A"), new Paging { PageSize = 10, Offset = 0 });
+        var directIds = tds.Store.SearchEx(defaultOpts, new Sorting("Date Created", "Z-A"), new Paging { PageSize = 10, Offset = 0 }).Select(i => i.Id).ToList();
+        Assert.Equal(directIds, directThumbInfos.Select(i => i.Id).ToList());
+        var fetchedImg1 = directThumbInfos.Single(i => i.Id == img1.Id);
+        Assert.Equal(modDate, fetchedImg1.ModifiedDate);
+        Assert.Equal(1234, fetchedImg1.FileSize);
+        Assert.Equal(ImageType.Image, fetchedImg1.Type);
+        Assert.Equal(rootId, fetchedImg1.RootFolderId);
+        Assert.False(fetchedImg1.Unavailable);
+
+        var fallbackOpts = new QueryOptions { Query = "a.png", HideDeleted = true, HideUnavailable = true };
+        Assert.False(QueryCombiner.TryBuildDirectQuery(fallbackOpts, "main", out _, out _, out _));
+        var fallbackThumbInfos = tds.Store.SearchThumbnailInfosEx(fallbackOpts, new Sorting("Date Created", "Z-A"), new Paging { PageSize = 10, Offset = 0 });
+        var fallbackIds = tds.Store.SearchEx(fallbackOpts, new Sorting("Date Created", "Z-A"), new Paging { PageSize = 10, Offset = 0 }).Select(i => i.Id).ToList();
+        Assert.Equal(fallbackIds, fallbackThumbInfos.Select(i => i.Id).ToList());
+
+        // Verify EXPLAIN QUERY PLAN for default listing has no INTERSECT / COMPOUND SUBQUERIES or TEMP B-TREE FOR ORDER BY
+        Assert.True(QueryCombiner.TryBuildDirectQuery(defaultOpts, "main", out var dJoin, out var dWhere, out var dBind));
+        using (var db = tds.Store.OpenConnection())
+        {
+            var plan = db.Query<QueryPlanRow>(
+                $"EXPLAIN QUERY PLAN SELECT main.Id FROM Image main {dJoin} WHERE {dWhere} ORDER BY main.CreatedDate DESC LIMIT 10",
+                [.. dBind]);
+            var details = string.Join(" | ", plan.Select(p => p.detail));
+            Assert.DoesNotContain("COMPOUND", details, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("TEMP B-TREE FOR ORDER BY", details, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Pool Close() drains connections cleanly and allows subsequent reads
+        tds.Store.Close();
+        Assert.NotNull(tds.Store.GetImageThumbnailInfo(img1.Id));
+        Assert.Equal(root, tds.Store.GetFolderPath(rootId));
+    }
+
+    private sealed class QueryPlanRow
+    {
+        public int id { get; set; }
+        public int parent { get; set; }
+        public int notused { get; set; }
+        public string detail { get; set; } = string.Empty;
+    }
 }

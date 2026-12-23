@@ -44,3 +44,4 @@ web-config.json
 model-cache.json
 thumb-cache/
 dist/
+.agents/
