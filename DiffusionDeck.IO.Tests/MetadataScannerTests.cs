@@ -145,4 +145,14 @@ public class MetadataScannerTests : IDisposable
         Assert.Equal(24, results[1].Width);
         Assert.Equal(16, results[1].Height);
     }
+
+    [Fact]
+    public void GetFiles_DuplicateAndDotlessExtensions_ReturnsUniquePaths()
+    {
+        var files = MetadataScanner.GetFiles(
+            _tempDir, ".png, PNG, png, .jpg", recursive: false, [], CancellationToken.None).ToList();
+
+        Assert.Equal(3, files.Count);
+        Assert.Equal(files.Count, files.Distinct(StringComparer.Ordinal).Count());
+    }
 }

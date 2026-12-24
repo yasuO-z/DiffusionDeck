@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using DiffusionDeck.Common;
 using DiffusionDeck.ComfyUI;
 using DiffusionDeck.Database;
@@ -20,6 +21,14 @@ public record ScanStatus(
 
 public class ScanService
 {
+    private sealed record ScannedItem(
+        string FilePath,
+        ImageModel? Image,
+        List<ComfyNode> Nodes,
+        MetadataReadTiming? FileTiming,
+        long ModelBuildTicks,
+        Exception? Error);
+
     private readonly DataStore _dataStore;
     private readonly NodePropertyCache _nodePropertyCache;
     private readonly SettingsService _settingsService;
@@ -99,6 +108,7 @@ public class ScanService
 
             try
             {
+                Metadata.ClearDirectoryTextFileCache();
                 var settings = _settingsService.Current;
 
                 long tFolders = perf != null ? Stopwatch.GetTimestamp() : 0;
@@ -106,7 +116,7 @@ public class ScanService
                 perf?.LoadFoldersTicks += Stopwatch.GetTimestamp() - tFolders;
 
                 var rootFolders = targetFolderId.HasValue
-                    ? allFolders.Where(f => f.Id == targetFolderId.Value).ToList()
+                    ? [.. allFolders.Where(f => f.Id == targetFolderId.Value)]
                     : allFolders.Where(f => f.IsRoot && !f.Archived && !f.Excluded).ToList();
 
                 var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -202,7 +212,7 @@ public class ScanService
                     .GroupBy(f => f.Path, pathComparer)
                     .ToDictionary(g => g.Key, g => g.First(), pathComparer);
                 var nsfwTags = settings.AutoTagNsfw
-                    ? settings.NsfwTags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).ToList()
+                    ? [.. settings.NsfwTags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim())]
                     : new List<string>();
 
                 const int batchSize = 250;
@@ -214,46 +224,147 @@ public class ScanService
                 using var conn = _dataStore.OpenConnection();
                 perf?.DbOpenTicks += Stopwatch.GetTimestamp() - tDbOpen;
 
-                foreach (var (rootFolderId, filePath) in workItems)
+                int workerCount = Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
+                perf?.WorkerCount = workerCount;
+
+                var channel = Channel.CreateBounded<ScannedItem>(new BoundedChannelOptions(batchSize * 2)
                 {
-                    if (token.IsCancellationRequested) break;
+                    SingleReader = true,
+                    SingleWriter = false,
+                    FullMode = BoundedChannelFullMode.Wait
+                });
 
-                    try
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var linkedToken = linkedCts.Token;
+
+                long tPipelineStart = perf != null ? Stopwatch.GetTimestamp() : 0;
+                try
+                {
+                    var producerTask = Task.Run(async () =>
                     {
-                        var fileTiming = perf != null ? new MetadataReadTiming() : null;
-                        if (BuildImageAndNodes(rootFolderId, filePath, parser, settings, nsfwTags, out var image, out var nodes, out var modelBuildTicks, fileTiming) && image != null)
+                        try
                         {
-                            imageBatch.Add(image);
-                            if (nodes.Count > 0)
+                            var parallelOptions = new ParallelOptions
                             {
-                                nodeBatch.AddRange(nodes);
-                            }
+                                MaxDegreeOfParallelism = workerCount,
+                                CancellationToken = linkedToken
+                            };
 
-                            if (image.Type == ImageType.Video) videoTotal++;
-                            if (image.HasError)
+                            await Parallel.ForEachAsync(workItems, parallelOptions, async (work, ct) =>
                             {
-                                errorTotal++;
+                                var (rootFolderId, filePath) = work;
+                                var fileTiming = perf != null ? new MetadataReadTiming() : null;
+                                try
+                                {
+                                    if (BuildImageAndNodes(rootFolderId, filePath, parser, settings, nsfwTags,
+                                            out var image, out var nodes, out var modelBuildTicks, fileTiming) && image != null)
+                                    {
+                                        await channel.Writer.WriteAsync(
+                                            new ScannedItem(filePath, image, nodes, fileTiming, modelBuildTicks, null), ct);
+                                    }
+                                    else
+                                    {
+                                        await channel.Writer.WriteAsync(
+                                            new ScannedItem(filePath, null, [], fileTiming, modelBuildTicks, null), ct);
+                                    }
+                                }
+                                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                                {
+                                    throw;
+                                }
+                                catch (Exception ex)
+                                {
+                                    await channel.Writer.WriteAsync(
+                                        new ScannedItem(filePath, null, [], fileTiming, 0, ex), ct);
+                                }
+                            });
+
+                            channel.Writer.TryComplete();
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            channel.Writer.TryComplete();
+                        }
+                        catch (Exception ex)
+                        {
+                            channel.Writer.TryComplete(ex);
+                        }
+                    }, CancellationToken.None);
+
+                    var consumerTask = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await foreach (var item in channel.Reader.ReadAllAsync(token))
+                            {
+                                if (item.Error != null)
+                                {
+                                    errorTotal++;
+                                    _logger.LogWarning(item.Error, "Scan error for {FilePath}", item.FilePath);
+                                }
+                                else if (item.Image != null)
+                                {
+                                    imageBatch.Add(item.Image);
+                                    if (item.Nodes.Count > 0)
+                                    {
+                                        nodeBatch.AddRange(item.Nodes);
+                                    }
+
+                                    if (item.Image.Type == ImageType.Video) videoTotal++;
+                                    if (item.Image.HasError)
+                                    {
+                                        errorTotal++;
+                                    }
+                                }
+
+                                if (perf != null && item.FileTiming != null)
+                                {
+                                    var slowLog = perf.RecordFileRead(item.FilePath, item.FileTiming, item.ModelBuildTicks);
+                                    if (slowLog != null)
+                                    {
+                                        _logger.LogDebug("[ScanPerf] Slow file: {Details}", slowLog);
+                                    }
+                                }
+
+                                processedTotal++;
+
+                                if (imageBatch.Count >= batchSize)
+                                {
+                                    var batchDbTiming = perf != null ? new DbWriteTiming() : null;
+                                    long tFlush = perf != null ? Stopwatch.GetTimestamp() : 0;
+                                    var (totalSaved, inserted, updated, nodesFlushed) = FlushBatch(conn, imageBatch, nodeBatch, folderCache, dbExistingPaths, token, batchDbTiming);
+                                    addedTotal += totalSaved;
+
+                                    if (perf != null && batchDbTiming != null)
+                                    {
+                                        long flushElapsed = Stopwatch.GetTimestamp() - tFlush;
+                                        var batchLine = perf.RecordBatchFlush(
+                                            flushElapsed, batchDbTiming,
+                                            inserted, updated, nodesFlushed,
+                                            processedTotal, total, sw.ElapsedTicks);
+                                        _logger.LogDebug("{BatchPerf}", batchLine);
+                                    }
+
+                                    UpdateStatus(new ScanStatus(true, processedTotal, total, addedTotal, errorTotal,
+                                        $"Scanning {processedTotal} / {total} (Saved: {addedTotal})"), perf);
+                                }
+                                else if (processedTotal % 25 == 0)
+                                {
+                                    UpdateStatus(new ScanStatus(true, processedTotal, total, addedTotal, errorTotal,
+                                        $"Scanning {processedTotal} / {total} (Saved: {addedTotal})"), perf);
+                                }
                             }
                         }
-
-                        if (perf != null && fileTiming != null)
+                        catch
                         {
-                            var slowLog = perf.RecordFileRead(filePath, fileTiming, modelBuildTicks);
-                            if (slowLog != null)
-                            {
-                                _logger.LogDebug("[ScanPerf] Slow file: {Details}", slowLog);
-                            }
+                            linkedCts.Cancel();
+                            throw;
                         }
-                    }
-                    catch (Exception ex)
-                    {
-                        errorTotal++;
-                        _logger.LogWarning(ex, "Scan error for {FilePath}", filePath);
-                    }
+                    }, CancellationToken.None);
 
-                    processedTotal++;
+                    await Task.WhenAll(producerTask, consumerTask);
 
-                    if (imageBatch.Count >= batchSize)
+                    if (imageBatch.Count > 0)
                     {
                         var batchDbTiming = perf != null ? new DbWriteTiming() : null;
                         long tFlush = perf != null ? Stopwatch.GetTimestamp() : 0;
@@ -269,33 +380,11 @@ public class ScanService
                                 processedTotal, total, sw.ElapsedTicks);
                             _logger.LogDebug("{BatchPerf}", batchLine);
                         }
-
-                        UpdateStatus(new ScanStatus(true, processedTotal, total, addedTotal, errorTotal,
-                            $"Scanning {processedTotal} / {total} (Saved: {addedTotal})"), perf);
-                    }
-                    else if (processedTotal % 25 == 0)
-                    {
-                        UpdateStatus(new ScanStatus(true, processedTotal, total, addedTotal, errorTotal,
-                            $"Scanning {processedTotal} / {total} (Saved: {addedTotal})"), perf);
                     }
                 }
-
-                if (imageBatch.Count > 0)
+                finally
                 {
-                    var batchDbTiming = perf != null ? new DbWriteTiming() : null;
-                    long tFlush = perf != null ? Stopwatch.GetTimestamp() : 0;
-                    var (totalSaved, inserted, updated, nodesFlushed) = FlushBatch(conn, imageBatch, nodeBatch, folderCache, dbExistingPaths, token, batchDbTiming);
-                    addedTotal += totalSaved;
-
-                    if (perf != null && batchDbTiming != null)
-                    {
-                        long flushElapsed = Stopwatch.GetTimestamp() - tFlush;
-                        var batchLine = perf.RecordBatchFlush(
-                            flushElapsed, batchDbTiming,
-                            inserted, updated, nodesFlushed,
-                            processedTotal, total, sw.ElapsedTicks);
-                        _logger.LogDebug("{BatchPerf}", batchLine);
-                    }
+                    perf?.PipelineWallTicks += Stopwatch.GetTimestamp() - tPipelineStart;
                 }
 
                 sw.Stop();
@@ -360,7 +449,7 @@ public class ScanService
 
         var storeWorkflow = _settingsService.Current.StoreWorkflow;
         var includeProperties = storeWorkflow
-            ? new[] { nameof(ImageModel.Workflow) }
+            ? [nameof(ImageModel.Workflow)]
             : Array.Empty<string>();
 
         var toUpdate = new List<ImageModel>();
@@ -482,7 +571,7 @@ public class ScanService
 
             var nsfwTags = settings.AutoTagNsfw
                 ? settings.NsfwTags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).ToList()
-                : new List<string>();
+                : [];
 
             var parser = new ComfyUIParser(_nodePropertyCache);
 
@@ -585,7 +674,7 @@ public class ScanService
                 using var conn = _dataStore.OpenConnection();
                 var includeProperties = settings.StoreWorkflow
                     ? new[] { nameof(ImageModel.Workflow) }
-                    : Array.Empty<string>();
+                    : [];
 
                 conn.BeginTransaction();
                 try

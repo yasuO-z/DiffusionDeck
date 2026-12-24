@@ -42,7 +42,7 @@ public class MetadataReadFromFileTests : IDisposable
     }
 
     [Fact]
-    public void GetDirectoryTextFileCache_ListsAndMergesWithoutDuplicates()
+    public void GetDirectoryTextFileCache_CachesPerDirectoryUntilCleared()
     {
         var dir = Path.Combine(_tempDir, "cache_test");
         Directory.CreateDirectory(dir);
@@ -56,10 +56,17 @@ public class MetadataReadFromFileTests : IDisposable
         var f2 = Path.Combine(dir, "two.txt");
         File.WriteAllText(f2, "2");
 
-        var second = Metadata.GetDirectoryTextFileCache(dir);
-        Assert.Equal(2, second.Count);
-        Assert.Contains(f1, second);
-        Assert.Contains(f2, second);
+        // Still cached without re-enumerating disk
+        var cached = Metadata.GetDirectoryTextFileCache(dir);
+        Assert.Single(cached);
+        Assert.Contains(f1, cached);
+
+        // After clearing cache, newly added file is discovered
+        Metadata.ClearDirectoryTextFileCache();
+        var refreshed = Metadata.GetDirectoryTextFileCache(dir);
+        Assert.Equal(2, refreshed.Count);
+        Assert.Contains(f1, refreshed);
+        Assert.Contains(f2, refreshed);
     }
 
     [Fact]

@@ -84,4 +84,33 @@ public class ScanPerformanceTrackerTests
         var cancelledSummary = tracker.FormatSummary(Stopwatch.Frequency, 5, 14, 5, 1, cancelled: true);
         Assert.Contains("CANCELLED", cancelledSummary);
     }
+
+    [Fact]
+    public void FormatSummary_ParallelMode_ReportsPipelineWallAndEffectiveParallelism()
+    {
+        var tracker = new ScanPerformanceTracker
+        {
+            WorkerCount = 4,
+            PipelineWallTicks = Stopwatch.Frequency // 1s wall
+        };
+
+        // Record cumulative worker time > wall time (4 workers x 750ms = 3s)
+        var workerTicks = Stopwatch.Frequency * 3 / 4;
+        for (int i = 0; i < 4; i++)
+        {
+            tracker.RecordFileRead($"/imgs/p{i}.png", new MetadataReadTiming
+            {
+                TotalTicks = workerTicks,
+                ContainerReadTicks = workerTicks / 2,
+                MagicDetectTicks = workerTicks / 4,
+                FileSizeBytes = 1024 * 1024,
+                DetectedFormat = "ComfyUI"
+            }, 0);
+        }
+
+        var summary = tracker.FormatSummary(Stopwatch.Frequency, 4, 4, 4, 0, cancelled: false);
+        Assert.Contains("PipelineWall", summary);
+        Assert.Contains("workers=4", summary);
+        Assert.Contains("effParallel=3.00x", summary);
+    }
 }

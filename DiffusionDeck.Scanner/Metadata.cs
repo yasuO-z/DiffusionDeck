@@ -24,12 +24,13 @@ namespace DiffusionDeck.IO;
 public partial class Metadata
 {
     private static readonly ConcurrentDictionary<string, List<string>> DirectoryTextFileCache = new();
+    private static readonly SemaphoreSlim FfprobeThrottler = new(4, 4);
+
+    public static void ClearDirectoryTextFileCache() => DirectoryTextFileCache.Clear();
 
     public static List<string> GetDirectoryTextFileCache(string path)
     {
-        var files = Dir.GetFiles(path, "*.txt").ToList();
-        // TODO: Fix possible duplicate path
-        return DirectoryTextFileCache.AddOrUpdate(path, files, (a, b) => [.. b.Concat(files).Distinct()]);
+        return DirectoryTextFileCache.GetOrAdd(path, static p => Dir.GetFiles(p, "*.txt").ToList());
     }
 
     public enum MetaFormat
@@ -204,7 +205,7 @@ public partial class Metadata
         FileParameters? fileParameters = null;
 
         long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
-        using var fileStream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096);
+        using var fileStream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65536, FileOptions.RandomAccess);
         long streamLength = fileStream.Length;
         timing?.FileReadAndHashTicks += Stopwatch.GetTimestamp() - tOpen;
 
@@ -924,6 +925,7 @@ public partial class Metadata
         long comfyBefore = timing?.ComfyParseTicks ?? 0;
         timing?.FfprobeInvoked = true;
 
+        FfprobeThrottler.Wait();
         try
         {
             var psi = new ProcessStartInfo
@@ -1054,6 +1056,7 @@ public partial class Metadata
         }
         finally
         {
+            FfprobeThrottler.Release();
             if (timing != null)
             {
                 long elapsed = Stopwatch.GetTimestamp() - tFfprobe - (timing.ComfyParseTicks - comfyBefore);

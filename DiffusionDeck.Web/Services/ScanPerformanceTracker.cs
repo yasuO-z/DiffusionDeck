@@ -68,6 +68,8 @@ internal sealed class ScanPerformanceTracker
     public long DiscoverTotalTicks { get; set; }
     public long LoopSetupTicks { get; set; }
     public long DbOpenTicks { get; set; }
+    public long PipelineWallTicks { get; set; }
+    public int WorkerCount { get; set; } = 1;
     public long StatusUpdateTicks { get; set; }
     public int StatusUpdateCount { get; set; }
 
@@ -276,10 +278,14 @@ internal sealed class ScanPerformanceTracker
         double totalMb = TotalBytesRead / (1024.0 * 1024.0);
         double mbPerSec = totalSec > 0 ? totalMb / totalSec : 0;
 
+        bool isParallel = PipelineWallTicks > 0;
         long dbInitTicks = LoadFoldersTicks + LoadExistingPathsTicks;
-        long accountedTicks = LockWaitTicks + dbInitTicks + DiscoverTotalTicks + LoopSetupTicks +
-                              DbOpenTicks + MetadataTotalTicks + DbFlushTotalTicks + StatusUpdateTicks;
+        long accountedTicks = isParallel
+            ? LockWaitTicks + dbInitTicks + DiscoverTotalTicks + LoopSetupTicks + DbOpenTicks + PipelineWallTicks
+            : LockWaitTicks + dbInitTicks + DiscoverTotalTicks + LoopSetupTicks +
+              DbOpenTicks + MetadataTotalTicks + DbFlushTotalTicks + StatusUpdateTicks;
         long otherTicks = Math.Max(0, totalScanTicks - accountedTicks);
+        double metaPctDenom = isParallel ? Math.Max(0.001, Ms(MetadataTotalTicks)) : totalMs;
 
         var sb = new StringBuilder();
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
@@ -295,36 +301,49 @@ internal sealed class ScanPerformanceTracker
             $"{_folderDiscoveries.Count} folder(s)");
         AppendPhase(sb, "LoopSetup", LoopSetupTicks, totalMs);
         AppendPhase(sb, "DbOpen", DbOpenTicks, totalMs);
-        AppendPhase(sb, "MetadataRead+Build", MetadataTotalTicks, totalMs,
-            $"{FilesMeasured} files, avg={(FilesMeasured > 0 ? Ms(MetadataTotalTicks) / FilesMeasured : 0):F2}ms/file");
 
-        // Metadata sub-breakdown
+        if (isParallel)
+        {
+            long readWaitOverlapTicks = Math.Max(0, PipelineWallTicks - DbFlushTotalTicks - StatusUpdateTicks);
+            double effParallel = PipelineWallTicks > 0 ? (double)MetadataTotalTicks / PipelineWallTicks : 1.0;
+            AppendPhase(sb, "PipelineWall", PipelineWallTicks, totalMs,
+                $"workers={WorkerCount}, readWait/overlap={Ms(readWaitOverlapTicks):F1}ms, dbFlush={Ms(DbFlushTotalTicks):F1}ms, statusUI={Ms(StatusUpdateTicks):F1}ms");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                $"    {"MetadataRead+Build",-18}: {Ms(MetadataTotalTicks),8:F1}ms (worker cumulative, effParallel={effParallel:F2}x, workers={WorkerCount}) [{FilesMeasured} files, avg={(FilesMeasured > 0 ? Ms(MetadataTotalTicks) / FilesMeasured : 0):F2}ms/file]"));
+        }
+        else
+        {
+            AppendPhase(sb, "MetadataRead+Build", MetadataTotalTicks, totalMs,
+                $"{FilesMeasured} files, avg={(FilesMeasured > 0 ? Ms(MetadataTotalTicks) / FilesMeasured : 0):F2}ms/file");
+        }
+
+        // Metadata sub-breakdown (relative to MetadataTotalTicks in parallel mode, totalMs in serial mode)
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - FileRead+Hash   : {Ms(FileReadAndHashTicks),8:F1}ms ({Pct(FileReadAndHashTicks, totalMs),5:F1}%)"));
+            $"      - FileRead+Hash   : {Ms(FileReadAndHashTicks),8:F1}ms ({Pct(FileReadAndHashTicks, metaPctDenom),5:F1}%)"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - MagicDetect     : {Ms(MagicDetectTicks),8:F1}ms ({Pct(MagicDetectTicks, totalMs),5:F1}%)"));
+            $"      - MagicDetect     : {Ms(MagicDetectTicks),8:F1}ms ({Pct(MagicDetectTicks, metaPctDenom),5:F1}%)"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - ContainerRead   : {Ms(ContainerReadTicks),8:F1}ms ({Pct(ContainerReadTicks, totalMs),5:F1}%)"));
+            $"      - ContainerRead   : {Ms(ContainerReadTicks),8:F1}ms ({Pct(ContainerReadTicks, metaPctDenom),5:F1}%)"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - TagParse        : {Ms(TagParseTicks),8:F1}ms ({Pct(TagParseTicks, totalMs),5:F1}%)"));
+            $"      - TagParse        : {Ms(TagParseTicks),8:F1}ms ({Pct(TagParseTicks, metaPctDenom),5:F1}%)"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - ComfyUIParse    : {Ms(ComfyParseTicks),8:F1}ms ({Pct(ComfyParseTicks, totalMs),5:F1}%)"));
+            $"      - ComfyUIParse    : {Ms(ComfyParseTicks),8:F1}ms ({Pct(ComfyParseTicks, metaPctDenom),5:F1}%)"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - ffprobe         : {Ms(FfprobeTicks),8:F1}ms ({Pct(FfprobeTicks, totalMs),5:F1}%) [calls={FfprobeCount}]"));
+            $"      - ffprobe         : {Ms(FfprobeTicks),8:F1}ms ({Pct(FfprobeTicks, metaPctDenom),5:F1}%) [calls={FfprobeCount}]"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - TxtFallback     : {Ms(TxtFallbackTicks),8:F1}ms ({Pct(TxtFallbackTicks, totalMs),5:F1}%)"));
+            $"      - TxtFallback     : {Ms(TxtFallbackTicks),8:F1}ms ({Pct(TxtFallbackTicks, metaPctDenom),5:F1}%)"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - StealthPng      : {Ms(StealthPngTicks),8:F1}ms ({Pct(StealthPngTicks, totalMs),5:F1}%) [calls={StealthPngCount}]"));
+            $"      - StealthPng      : {Ms(StealthPngTicks),8:F1}ms ({Pct(StealthPngTicks, metaPctDenom),5:F1}%) [calls={StealthPngCount}]"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - ImageSize       : {Ms(ImageSizeTicks),8:F1}ms ({Pct(ImageSizeTicks, totalMs),5:F1}%) [calls={ImageSizeCount}]"));
+            $"      - ImageSize       : {Ms(ImageSizeTicks),8:F1}ms ({Pct(ImageSizeTicks, metaPctDenom),5:F1}%) [calls={ImageSizeCount}]"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - Finalize(FileIO): {Ms(FinalizeTicks),8:F1}ms ({Pct(FinalizeTicks, totalMs),5:F1}%)"));
+            $"      - Finalize(FileIO): {Ms(FinalizeTicks),8:F1}ms ({Pct(FinalizeTicks, metaPctDenom),5:F1}%)"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"      - ModelBuild      : {Ms(ModelBuildTicks),8:F1}ms ({Pct(ModelBuildTicks, totalMs),5:F1}%)"));
+            $"      - ModelBuild      : {Ms(ModelBuildTicks),8:F1}ms ({Pct(ModelBuildTicks, metaPctDenom),5:F1}%)"));
         if (RetryCount > 0)
         {
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"      - IORetryWait     : {Ms(RetryWaitTicks),8:F1}ms ({Pct(RetryWaitTicks, totalMs),5:F1}%) [retries={RetryCount}]"));
+                $"      - IORetryWait     : {Ms(RetryWaitTicks),8:F1}ms ({Pct(RetryWaitTicks, metaPctDenom),5:F1}%) [retries={RetryCount}]"));
         }
 
         AppendPhase(sb, "DbFlush", DbFlushTotalTicks, totalMs,

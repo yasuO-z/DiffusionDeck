@@ -6,40 +6,116 @@ namespace DiffusionDeck.IO
 {
     public static class MetadataScanner
     {
-        public static IEnumerable<string> GetFiles(string path, string extensions, bool recursive, HashSet<string> excludePaths, CancellationToken cancellationToken)
+        private static HashSet<string> ParseExtensions(string extensions)
         {
-            var files = Enumerable.Empty<string>();
-
-            if (Directory.Exists(path))
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(extensions))
             {
+                return result;
+            }
 
-                foreach (var extension in extensions.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var raw in extensions.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (raw.Length == 0) continue;
+                var normalized = raw.StartsWith('.') ? raw : "." + raw;
+                result.Add(normalized);
+            }
+
+            return result;
+        }
+
+        private static IEnumerable<string> EnumerateFilesSinglePass(
+            string path,
+            HashSet<string> allowedExtensions,
+            HashSet<string> excludePaths,
+            bool recursive,
+            CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                yield break;
+            }
+
+            if (!excludePaths.Contains(path))
+            {
+                IEnumerable<string> dirFiles;
+                try
+                {
+                    dirFiles = Directory.EnumerateFiles(path, "*", new EnumerationOptions
+                    {
+                        IgnoreInaccessible = true
+                    });
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+                {
+                    Logger.Log($"MetadataScanner.EnumerateFilesSinglePass: {ex}");
+                    yield break;
+                }
+
+                foreach (var file in dirFiles)
                 {
                     if (cancellationToken.IsCancellationRequested)
                     {
-                        break;
+                        yield break;
                     }
-                    try
+
+                    var ext = Path.GetExtension(file);
+                    if (!string.IsNullOrEmpty(ext) && allowedExtensions.Contains(ext))
                     {
-                        var dirFiles = EnumerateFiles(path, extension, excludePaths, recursive, cancellationToken);
-
-                        //var dirFiles = Directory.EnumerateFiles(path, $"*{extension}", new EnumerationOptions()
-                        //{
-                        //    RecurseSubdirectories = recursive,
-                        //    IgnoreInaccessible = true
-                        //});
-
-                        files = files.Concat(dirFiles);
+                        yield return file;
                     }
-                    catch (Exception ex)
-                    {
-                        Logger.Log($"MetadataScanner.GetFiles: {ex}");
-                    }
-
                 }
             }
 
-            return files;
+            if (recursive && !cancellationToken.IsCancellationRequested)
+            {
+                IEnumerable<string> dirs;
+                try
+                {
+                    dirs = Directory.GetDirectories(path);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    yield break;
+                }
+                catch (System.Security.SecurityException)
+                {
+                    yield break;
+                }
+
+                foreach (var dir in dirs)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        yield break;
+                    }
+
+                    foreach (var file in EnumerateFilesSinglePass(dir, allowedExtensions, excludePaths, recursive, cancellationToken))
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            yield break;
+                        }
+                        yield return file;
+                    }
+                }
+            }
+        }
+
+        public static IEnumerable<string> GetFiles(string path, string extensions, bool recursive, HashSet<string> excludePaths, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested || !Directory.Exists(path))
+            {
+                return [];
+            }
+
+            var allowedExtensions = ParseExtensions(extensions);
+            if (allowedExtensions.Count == 0)
+            {
+                return [];
+            }
+
+            return EnumerateFilesSinglePass(path, allowedExtensions, excludePaths, recursive, cancellationToken);
         }
 
 
@@ -108,53 +184,22 @@ namespace DiffusionDeck.IO
 
         public static IEnumerable<string> GetFiles(string path, string extensions, HashSet<string>? ignoreFiles, bool recursive, HashSet<string> excludePaths, CancellationToken cancellationToken)
         {
-            var files = Enumerable.Empty<string>();
-
-            if (Directory.Exists(path))
+            if (cancellationToken.IsCancellationRequested || !Directory.Exists(path))
             {
-
-                foreach (var extension in extensions.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
-                    try
-                    {
-                        var dirFiles = EnumerateFiles(path, extension, excludePaths, recursive, cancellationToken);
-
-                        //var dirFiles = Directory.EnumerateFiles(path, $"*{extension}", new EnumerationOptions()
-                        //{
-                        //    RecurseSubdirectories = recursive,
-                        //    IgnoreInaccessible = true
-                        //});
-
-                        files = files.Concat(dirFiles);
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.Log($"MetadataScanner.GetFiles: {ex}");
-                    }
-
-                }
-
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return files;
-                }
-
-                if (ignoreFiles != null)
-                {
-                    files = files.Where(f => !ignoreFiles.Contains(f));
-                }
-
-                //if (recursive && excludePaths != null)
-                //{
-                //    files = files.Where(f => !excludePaths.Any(p => f.StartsWith(p)));
-                //}
-
+                return [];
             }
 
+            var allowedExtensions = ParseExtensions(extensions);
+            if (allowedExtensions.Count == 0)
+            {
+                return [];
+            }
+
+            var files = EnumerateFilesSinglePass(path, allowedExtensions, excludePaths, recursive, cancellationToken);
+            if (ignoreFiles != null)
+            {
+                files = files.Where(f => !ignoreFiles.Contains(f));
+            }
 
             return files;
         }

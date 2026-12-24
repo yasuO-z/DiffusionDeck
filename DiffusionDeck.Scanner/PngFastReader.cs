@@ -159,6 +159,14 @@ internal static class PngFastReader
                 hasExifChunk = true;
                 stream.Seek((long)length + 4, SeekOrigin.Current);
             }
+            else if (type.SequenceEqual("IDAT"u8))
+            {
+                if (hasPrimaryMetadata)
+                {
+                    break;
+                }
+                stream.Seek((long)length + 4, SeekOrigin.Current);
+            }
             else if (type.SequenceEqual("IEND"u8))
             {
                 break;

@@ -295,4 +295,101 @@ public class PngFastReaderTests
         Assert.Equal(64, w);
         Assert.Equal(64, h);
     }
+
+    [Fact]
+    public void Read_StopsAtIdatWhenPrimaryMetadataPresent_AndReadsPostIdatWhenMissing()
+    {
+        // Build PNG: IHDR + prompt tEXt + large 64KB IDAT + IEND
+        byte[] idatPayload = new byte[65536];
+        byte[] pngEarly = BuildCustomPngWithIdat(
+            preIdatChunks: [("tEXt", System.Text.Encoding.Latin1.GetBytes("prompt\0{\"1\":{\"class_type\":\"KSampler\",\"inputs\":{\"steps\":20}}}"))],
+            idatPayload: idatPayload,
+            postIdatChunks: []);
+
+        using (var baseMs = new MemoryStream(pngEarly))
+        using (var tracking = new TrackingReadStream(baseMs))
+        {
+            var hasExif = PngFastReader.Read(tracking, "early.png", TestHelpers.CreateParser(), null, out var fp, out var w, out var h);
+            Assert.False(hasExif);
+            Assert.NotNull(fp);
+            Assert.Equal(64, w);
+            Assert.Equal(64, h);
+            // Must stop right at the IDAT header without seeking past the 64KB IDAT payload
+            Assert.True(tracking.MaxPositionReached < pngEarly.Length - idatPayload.Length / 2,
+                $"Expected early stop at IDAT, but MaxPositionReached={tracking.MaxPositionReached} of {pngEarly.Length}");
+        }
+
+        // Build PNG: IHDR + large 64KB IDAT + parameters tEXt AFTER IDAT + IEND
+        byte[] pngLate = BuildCustomPngWithIdat(
+            preIdatChunks: [],
+            idatPayload: idatPayload,
+            postIdatChunks: [("tEXt", System.Text.Encoding.Latin1.GetBytes("parameters\0post idat prompt\nSteps: 15, Sampler: Euler, CFG scale: 7, Seed: 42"))]);
+
+        using (var baseMs = new MemoryStream(pngLate))
+        using (var tracking = new TrackingReadStream(baseMs))
+        {
+            PngFastReader.Read(tracking, "late.png", TestHelpers.CreateParser(), null, out var fp, out _, out _);
+            Assert.NotNull(fp);
+            Assert.Contains("post idat prompt", fp.Prompt);
+            Assert.Equal(15, fp.Steps);
+        }
+    }
+
+    private static byte[] BuildCustomPngWithIdat(
+        (string Type, byte[] Data)[] preIdatChunks,
+        byte[] idatPayload,
+        (string Type, byte[] Data)[] postIdatChunks)
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        var ihdr = new byte[13];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(0, 4), 64);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(ihdr.AsSpan(4, 4), 64);
+        ihdr[8] = 8; ihdr[9] = 6;
+        WriteChunk(ms, "IHDR", ihdr);
+        foreach (var (type, data) in preIdatChunks) WriteChunk(ms, type, data);
+        WriteChunk(ms, "IDAT", idatPayload);
+        foreach (var (type, data) in postIdatChunks) WriteChunk(ms, type, data);
+        WriteChunk(ms, "IEND", []);
+        return ms.ToArray();
+    }
+
+    private static void WriteChunk(Stream s, string type, byte[] data)
+    {
+        Span<byte> len = stackalloc byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(len, (uint)data.Length);
+        s.Write(len);
+        s.Write(System.Text.Encoding.ASCII.GetBytes(type));
+        if (data.Length > 0) s.Write(data);
+        s.Write([0, 0, 0, 0]);
+    }
+
+    private sealed class TrackingReadStream(Stream inner) : Stream
+    {
+        public long MaxPositionReached { get; private set; }
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position
+        {
+            get => inner.Position;
+            set { inner.Position = value; if (value > MaxPositionReached) MaxPositionReached = value; }
+        }
+        public override void Flush() => inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int n = inner.Read(buffer, offset, count);
+            if (inner.Position > MaxPositionReached) MaxPositionReached = inner.Position;
+            return n;
+        }
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            long pos = inner.Seek(offset, origin);
+            if (pos > MaxPositionReached) MaxPositionReached = pos;
+            return pos;
+        }
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }
