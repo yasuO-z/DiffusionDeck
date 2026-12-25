@@ -73,7 +73,7 @@
                     <RowTemplate>
                         <MudTd Style="word-break: break-all;">
                             <MudText Typo="Typo.body2">@context.Path</MudText>
-                            @if (!Directory.Exists(context.Path))
+                            @if (!CheckFolderExistsForRender(context.Path))
                             {
                                 <MudText Typo="Typo.caption" Color="Color.Warning">@L["Folders.MissingOnDisk"]</MudText>
                             }
@@ -135,29 +135,123 @@
     private bool _newWatched = true;
     private bool _modified;
 
+    private string? _pendingRenderAction;
+    private long _pendingRenderStartTimestamp;
+    private int _renderExistsChecks;
+    private long _renderExistsTicks;
+    private long _renderMaxExistsTicks;
+    private string? _renderSlowestExistsPath;
+
     protected override void OnInitialized()
     {
         _newWatched = SettingsService.Current.EnableFolderWatch;
-        LoadFolders();
+        bool debugPerf = DialogLogger.IsEnabled(LogLevel.Debug);
+        var loadTiming = debugPerf ? new FolderDbTiming() : null;
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        LoadFolders(loadTiming);
+        if (debugPerf)
+        {
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double totalMs = (t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            DialogLogger.LogDebug(
+                "[FolderPerf] FoldersDialog.OnInitialized loadFolders={TotalMs:F1}ms (open={OpenMs:F1}ms, sql={SqlMs:F1}ms, close={CloseMs:F1}ms, count={Count})",
+                totalMs, loadTiming?.OpenConnectionMs ?? 0, loadTiming?.SqlExecuteMs ?? 0, loadTiming?.CloseMs ?? 0, _rootFolders.Count);
+            _pendingRenderAction = "OnInitialized";
+            _pendingRenderStartTimestamp = t0;
+        }
     }
 
-    private void LoadFolders()
+    protected override void OnAfterRender(bool firstRender)
     {
-        _rootFolders = DataStore.GetRootFolders().OrderBy(f => f.Path).ToList();
+        if (DialogLogger.IsEnabled(LogLevel.Debug) && (_pendingRenderAction != null || _renderExistsChecks > 0))
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            double renderMs = _pendingRenderStartTimestamp > 0
+                ? (System.Diagnostics.Stopwatch.GetTimestamp() - _pendingRenderStartTimestamp) * 1000.0 / freq
+                : 0;
+            DialogLogger.LogDebug(
+                "[FolderPerf] FoldersDialog render ({Action}, firstRender={FirstRender}): renderMs={RenderMs:F1}ms, dirExistsChecks={Checks} (total={ExistsMs:F1}ms, max={MaxExistsMs:F1}ms, slowest='{Slowest}')",
+                _pendingRenderAction ?? "Render", firstRender, renderMs,
+                _renderExistsChecks, _renderExistsTicks * 1000.0 / freq, _renderMaxExistsTicks * 1000.0 / freq, _renderSlowestExistsPath ?? "-");
+            _pendingRenderAction = null;
+            _pendingRenderStartTimestamp = 0;
+            _renderExistsChecks = 0;
+            _renderExistsTicks = 0;
+            _renderMaxExistsTicks = 0;
+            _renderSlowestExistsPath = null;
+        }
+    }
+
+    private bool CheckFolderExistsForRender(string path)
+    {
+        if (!DialogLogger.IsEnabled(LogLevel.Debug))
+        {
+            return Directory.Exists(path);
+        }
+
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool exists = Directory.Exists(path);
+        long elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        _renderExistsChecks++;
+        _renderExistsTicks += elapsed;
+        if (elapsed > _renderMaxExistsTicks)
+        {
+            _renderMaxExistsTicks = elapsed;
+            _renderSlowestExistsPath = path;
+        }
+
+        double elapsedMs = elapsed * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        if (elapsedMs >= 50.0)
+        {
+            DialogLogger.LogDebug(
+                "[FolderPerf] Slow Directory.Exists during FoldersDialog render: '{Path}' => exists={Exists} ({ElapsedMs:F1}ms)",
+                path, exists, elapsedMs);
+        }
+
+        return exists;
+    }
+
+    private void LoadFolders(FolderDbTiming? timing = null)
+    {
+        _rootFolders = DataStore.GetRootFolders(timing).OrderBy(f => f.Path).ToList();
     }
 
     private async Task BrowseFolderAsync()
     {
+        bool debugPerf = DialogLogger.IsEnabled(LogLevel.Debug);
+        if (debugPerf)
+        {
+            DialogLogger.LogDebug("[FolderPerf] BrowseFolder START (initial='{InitialPath}')", _newFolderPath);
+        }
+
         var parameters = new DialogParameters<DirectoryPickerDialog>
         {
             { x => x.InitialPath, string.IsNullOrWhiteSpace(_newFolderPath) ? null : _newFolderPath.Trim() }
         };
         var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true };
+
+        long tShow0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var dialog = await DialogService.ShowAsync<DirectoryPickerDialog>("Select Folder", parameters, options);
+        long tWait0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var result = await dialog.Result;
+        long tEnd = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
+        string? selectedPath = null;
         if (result is { Canceled: false, Data: string selected } && !string.IsNullOrWhiteSpace(selected))
         {
             _newFolderPath = selected;
+            selectedPath = selected;
+        }
+
+        if (debugPerf)
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            DialogLogger.LogDebug(
+                "[FolderPerf] BrowseFolder completed (show={ShowMs:F1}ms, userWait={WaitMs:F1}ms, canceled={Canceled}, selected='{Selected}')",
+                (tWait0 - tShow0) * 1000.0 / freq, (tEnd - tWait0) * 1000.0 / freq,
+                result?.Canceled ?? true, selectedPath ?? "-");
+            _pendingRenderAction = "BrowseFolder";
+            _pendingRenderStartTimestamp = tEnd;
         }
     }
 
@@ -170,54 +264,124 @@
             return;
         }
 
-        if (!Directory.Exists(trimmed))
+        bool debugPerf = DialogLogger.IsEnabled(LogLevel.Debug);
+        long tStart = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
+        if (debugPerf)
         {
+            DialogLogger.LogDebug(
+                "[FolderPerf] AddFolder START '{Path}' (recursive={Recursive}, watched={Watched}, existingRoots={RootCount}, scanActive={ScanActive}, watcherActive={WatcherActive}, watcherPending={WatcherPending}, watcherDraining={WatcherDraining}, thread={ThreadId})",
+                trimmed, _newRecursive, _newWatched, _rootFolders.Count, ScanService.Status.IsScanning,
+                FolderWatcher.ActiveWatcherCount, FolderWatcher.PendingEventCount, FolderWatcher.IsDraining, Environment.CurrentManagedThreadId);
+        }
+
+        long tExists0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        bool exists = Directory.Exists(trimmed);
+        long tExists1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
+        if (!exists)
+        {
+            if (debugPerf)
+            {
+                double existsMs = (tExists1 - tExists0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                DialogLogger.LogDebug("[FolderPerf] AddFolder ABORT (missing on disk) '{Path}' dirExists={ExistsMs:F1}ms", trimmed, existsMs);
+            }
             Snackbar.Add($"Directory does not exist: {trimmed}", Severity.Error);
             return;
         }
 
-        if (_rootFolders.Any(f => f.Path == trimmed))
+        if (_rootFolders.Exists(f => f.Path == trimmed))
         {
+            if (debugPerf)
+            {
+                long tAbort = System.Diagnostics.Stopwatch.GetTimestamp();
+                double freq = System.Diagnostics.Stopwatch.Frequency;
+                DialogLogger.LogDebug("[FolderPerf] AddFolder ABORT (duplicate) '{Path}' total={TotalMs:F1}ms (dirExists={ExistsMs:F1}ms)",
+                    trimmed, (tAbort - tStart) * 1000.0 / freq, (tExists1 - tExists0) * 1000.0 / freq);
+            }
             Snackbar.Add("Folder already added.", Severity.Info);
             return;
         }
 
-        bool debugPerf = DialogLogger.IsEnabled(LogLevel.Debug);
+        var addDbTiming = debugPerf ? new FolderDbTiming() : null;
+        var loadDbTiming = debugPerf ? new FolderDbTiming() : null;
+
         long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
-        DataStore.AddRootFolder(trimmed, watched: _newWatched, recursive: _newRecursive);
+        DataStore.AddRootFolder(trimmed, watched: _newWatched, recursive: _newRecursive, timing: addDbTiming);
         long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         FolderWatcher.ReloadWatchers();
         long t2 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         DialogLogger.LogInformation("Added root folder: {Path} (recursive={Recursive}, watched={Watched})", trimmed, _newRecursive, _newWatched);
         _newFolderPath = string.Empty;
         _modified = true;
-        LoadFolders();
+        LoadFolders(loadDbTiming);
+        long t3 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        Snackbar.Add($"Added folder: {trimmed}", Severity.Success);
         if (debugPerf)
         {
-            long t3 = System.Diagnostics.Stopwatch.GetTimestamp();
+            long t4 = System.Diagnostics.Stopwatch.GetTimestamp();
             double freq = System.Diagnostics.Stopwatch.Frequency;
-            DialogLogger.LogDebug("[FolderPerf] AddFolder '{Path}' total={TotalMs:F1}ms (dbAdd={DbMs:F1}ms, reloadWatchers={WatchMs:F1}ms, loadFolders={LoadMs:F1}ms)",
-                trimmed, (t3 - t0) * 1000.0 / freq, (t1 - t0) * 1000.0 / freq, (t2 - t1) * 1000.0 / freq, (t3 - t2) * 1000.0 / freq);
+            DialogLogger.LogDebug(
+                "[FolderPerf] AddFolder COMPLETE '{Path}' total={TotalMs:F1}ms (dirExists={ExistsMs:F1}ms, dbAdd={DbMs:F1}ms [open={DbOpenMs:F1}, lock={DbLockMs:F1}, sql={DbSqlMs:F1}, close={DbCloseMs:F1}], reloadWatchers={WatchMs:F1}ms, loadFolders={LoadMs:F1}ms [open={LoadOpenMs:F1}, sql={LoadSqlMs:F1}, close={LoadCloseMs:F1}, rows={RootCount}], snackbar={SnackMs:F1}ms, scanActive={ScanActive}, watcherPending={WatcherPending}, watcherDraining={WatcherDraining})",
+                trimmed, (t4 - tStart) * 1000.0 / freq, (tExists1 - tExists0) * 1000.0 / freq,
+                (t1 - t0) * 1000.0 / freq, addDbTiming?.OpenConnectionMs ?? 0, addDbTiming?.LockWaitMs ?? 0, addDbTiming?.SqlExecuteMs ?? 0, addDbTiming?.CloseMs ?? 0,
+                (t2 - t1) * 1000.0 / freq,
+                (t3 - t2) * 1000.0 / freq, loadDbTiming?.OpenConnectionMs ?? 0, loadDbTiming?.SqlExecuteMs ?? 0, loadDbTiming?.CloseMs ?? 0, _rootFolders.Count,
+                (t4 - t3) * 1000.0 / freq,
+                ScanService.Status.IsScanning, FolderWatcher.PendingEventCount, FolderWatcher.IsDraining);
+            _pendingRenderAction = $"AddFolder '{trimmed}'";
+            _pendingRenderStartTimestamp = t4;
         }
-        Snackbar.Add($"Added folder: {trimmed}", Severity.Success);
     }
 
     private void ToggleRecursive(Folder folder, bool value)
     {
-        DataStore.SetFolderRecursive(folder.Id, value);
+        bool debugPerf = DialogLogger.IsEnabled(LogLevel.Debug);
+        var dbTiming = debugPerf ? new FolderDbTiming() : null;
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        DataStore.SetFolderRecursive(folder.Id, value, dbTiming);
+        long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         folder.Recursive = value;
         FolderWatcher.ReloadWatchers();
+        long t2 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         _modified = true;
         DialogLogger.LogInformation("Changed folder recursive: {Path} -> {Recursive}", folder.Path, value);
+        if (debugPerf)
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            DialogLogger.LogDebug(
+                "[FolderPerf] ToggleRecursive '{Path}' -> {Recursive} total={TotalMs:F1}ms (db={DbMs:F1}ms [open={OpenMs:F1}, lock={LockMs:F1}, sql={SqlMs:F1}, close={CloseMs:F1}], reloadWatchers={WatchMs:F1}ms)",
+                folder.Path, value, (t2 - t0) * 1000.0 / freq, (t1 - t0) * 1000.0 / freq,
+                dbTiming?.OpenConnectionMs ?? 0, dbTiming?.LockWaitMs ?? 0, dbTiming?.SqlExecuteMs ?? 0, dbTiming?.CloseMs ?? 0,
+                (t2 - t1) * 1000.0 / freq);
+            _pendingRenderAction = $"ToggleRecursive '{folder.Path}'";
+            _pendingRenderStartTimestamp = t2;
+        }
     }
 
     private void ToggleWatched(Folder folder, bool value)
     {
-        DataStore.SetFolderWatched(folder.Id, value);
+        bool debugPerf = DialogLogger.IsEnabled(LogLevel.Debug);
+        var dbTiming = debugPerf ? new FolderDbTiming() : null;
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        DataStore.SetFolderWatched(folder.Id, value, dbTiming);
+        long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         folder.Watched = value;
         FolderWatcher.ReloadWatchers();
+        long t2 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         _modified = true;
         DialogLogger.LogInformation("Changed folder watched: {Path} -> {Watched}", folder.Path, value);
+        if (debugPerf)
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            DialogLogger.LogDebug(
+                "[FolderPerf] ToggleWatched '{Path}' -> {Watched} total={TotalMs:F1}ms (db={DbMs:F1}ms [open={OpenMs:F1}, lock={LockMs:F1}, sql={SqlMs:F1}, close={CloseMs:F1}], reloadWatchers={WatchMs:F1}ms)",
+                folder.Path, value, (t2 - t0) * 1000.0 / freq, (t1 - t0) * 1000.0 / freq,
+                dbTiming?.OpenConnectionMs ?? 0, dbTiming?.LockWaitMs ?? 0, dbTiming?.SqlExecuteMs ?? 0, dbTiming?.CloseMs ?? 0,
+                (t2 - t1) * 1000.0 / freq);
+            _pendingRenderAction = $"ToggleWatched '{folder.Path}'";
+            _pendingRenderStartTimestamp = t2;
+        }
     }
 
     private void ScanFolder(Folder folder)
@@ -240,16 +404,39 @@
 
     private void RemoveFolder(Folder folder)
     {
-        DataStore.RemoveFolder(folder.Id);
+        bool debugPerf = DialogLogger.IsEnabled(LogLevel.Debug);
+        var removeDbTiming = debugPerf ? new FolderDbTiming() : null;
+        var loadDbTiming = debugPerf ? new FolderDbTiming() : null;
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        DataStore.RemoveFolder(folder.Id, removeDbTiming);
+        long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         FolderWatcher.ReloadWatchers();
+        long t2 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         DialogLogger.LogInformation("Removed folder from DB: {Path} (id={Id})", folder.Path, folder.Id);
         _modified = true;
-        LoadFolders();
+        LoadFolders(loadDbTiming);
+        long t3 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         Snackbar.Add($"Removed folder from DB: {folder.Path}", Severity.Info);
+        if (debugPerf)
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            DialogLogger.LogDebug(
+                "[FolderPerf] RemoveFolder '{Path}' total={TotalMs:F1}ms (dbRemove={DbMs:F1}ms [open={DbOpenMs:F1}, lock={DbLockMs:F1}, sql={DbSqlMs:F1}, close={DbCloseMs:F1}, removedImages={RemovedImages}], reloadWatchers={WatchMs:F1}ms, loadFolders={LoadMs:F1}ms [open={LoadOpenMs:F1}, sql={LoadSqlMs:F1}, close={LoadCloseMs:F1}, rows={RootCount}])",
+                folder.Path, (t3 - t0) * 1000.0 / freq,
+                (t1 - t0) * 1000.0 / freq, removeDbTiming?.OpenConnectionMs ?? 0, removeDbTiming?.LockWaitMs ?? 0, removeDbTiming?.SqlExecuteMs ?? 0, removeDbTiming?.CloseMs ?? 0, removeDbTiming?.RowCount ?? 0,
+                (t2 - t1) * 1000.0 / freq,
+                (t3 - t2) * 1000.0 / freq, loadDbTiming?.OpenConnectionMs ?? 0, loadDbTiming?.SqlExecuteMs ?? 0, loadDbTiming?.CloseMs ?? 0, _rootFolders.Count);
+            _pendingRenderAction = $"RemoveFolder '{folder.Path}'";
+            _pendingRenderStartTimestamp = t3;
+        }
     }
 
     private void Close()
     {
+        if (DialogLogger.IsEnabled(LogLevel.Debug))
+        {
+            DialogLogger.LogDebug("[FolderPerf] FoldersDialog.Close (modified={Modified})", _modified);
+        }
         MudDialog.Close(DialogResult.Ok(_modified));
     }
 }

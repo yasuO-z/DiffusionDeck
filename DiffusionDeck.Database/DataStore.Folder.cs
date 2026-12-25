@@ -15,47 +15,83 @@ namespace DiffusionDeck.Database
 		SELECT f.Id, f.ParentId, t.RootId, t.Depth + 1 FROM Folder f JOIN directoryTree t ON f.ParentId = t.Id
 	)";
 
-        public void SetFolderWatched(int id, bool watched)
+        public void SetFolderWatched(int id, bool watched, FolderDbTiming? timing = null)
         {
+            long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
             using var db = OpenConnection();
+            timing?.OpenConnectionTicks = Stopwatch.GetTimestamp() - tOpen;
 
             const string query = "UPDATE Folder SET Watched = ? WHERE Id = ?";
 
+            long tLockStart = timing != null ? Stopwatch.GetTimestamp() : 0;
             lock (_lock)
             {
+                long tSqlStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+                timing?.LockWaitTicks = tSqlStart - tLockStart;
                 db.Execute(query, watched, id);
+                timing?.SqlExecuteTicks = Stopwatch.GetTimestamp() - tSqlStart;
             }
 
+            long tClose = timing != null ? Stopwatch.GetTimestamp() : 0;
             db.Close();
+            if (timing != null)
+            {
+                timing.CloseTicks = Stopwatch.GetTimestamp() - tClose;
+                timing.RowCount = 1;
+            }
         }
 
 
-        public void SetFolderRecursive(int id, bool recursive)
+        public void SetFolderRecursive(int id, bool recursive, FolderDbTiming? timing = null)
         {
+            long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
             using var db = OpenConnection();
+            timing?.OpenConnectionTicks = Stopwatch.GetTimestamp() - tOpen;
 
             const string query = "UPDATE Folder SET Recursive = ? WHERE Id = ?";
 
+            long tLockStart = timing != null ? Stopwatch.GetTimestamp() : 0;
             lock (_lock)
             {
+                long tSqlStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+                timing?.LockWaitTicks = tSqlStart - tLockStart;
                 db.Execute(query, recursive, id);
+                timing?.SqlExecuteTicks = Stopwatch.GetTimestamp() - tSqlStart;
             }
 
+            long tClose = timing != null ? Stopwatch.GetTimestamp() : 0;
             db.Close();
+            if (timing != null)
+            {
+                timing.CloseTicks = Stopwatch.GetTimestamp() - tClose;
+                timing.RowCount = 1;
+            }
         }
 
-        public int AddRootFolder(string path, bool watched, bool recursive)
+        public int AddRootFolder(string path, bool watched, bool recursive, FolderDbTiming? timing = null)
         {
+            long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
             using var db = OpenConnection();
+            timing?.OpenConnectionTicks = Stopwatch.GetTimestamp() - tOpen;
 
             int id;
 
+            long tLockStart = timing != null ? Stopwatch.GetTimestamp() : 0;
             lock (_lock)
             {
+                long tSqlStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+                timing?.LockWaitTicks = tSqlStart - tLockStart;
                 id = db.ExecuteScalar<int>("INSERT INTO Folder (ParentId, Path, ImageCount, ScannedDate, Unavailable, Archived, Excluded, IsRoot, Recursive, Watched) VALUES (0, ?, 0, NULL, 0, 0, 0, 1, ?, ?) ON CONFLICT (Path) DO UPDATE SET ParentId = 0, Excluded = 0, IsRoot = 1, Recursive = ?, Watched = ? RETURNING Id", path, recursive, watched, recursive, watched);
+                timing?.SqlExecuteTicks = Stopwatch.GetTimestamp() - tSqlStart;
             }
 
+            long tClose = timing != null ? Stopwatch.GetTimestamp() : 0;
             db.Close();
+            if (timing != null)
+            {
+                timing.CloseTicks = Stopwatch.GetTimestamp() - tClose;
+                timing.RowCount = 1;
+            }
 
             return id;
         }
@@ -227,43 +263,72 @@ namespace DiffusionDeck.Database
             return true;
         }
 
-        public IEnumerable<Folder> GetRootFolders()
+        public IEnumerable<Folder> GetRootFolders(FolderDbTiming? timing = null)
         {
+            long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
             using var db = OpenConnection();
+            timing?.OpenConnectionTicks = Stopwatch.GetTimestamp() - tOpen;
 
+            long tSql = timing != null ? Stopwatch.GetTimestamp() : 0;
             var folders = db.Query<Folder>($"SELECT {FolderColumns} FROM Folder WHERE IsRoot = 1");
+            timing?.SqlExecuteTicks = Stopwatch.GetTimestamp() - tSql;
 
-            foreach (var folder in folders)
+            long tClose = timing != null ? Stopwatch.GetTimestamp() : 0;
+            db.Close();
+            if (timing != null)
             {
-                yield return folder;
+                timing.CloseTicks = Stopwatch.GetTimestamp() - tClose;
+                timing.RowCount = folders.Count;
             }
 
-            db.Close();
+            return folders;
         }
 
         private static string FolderColumns = "Id, ParentId, Path, ImageCount, ScannedDate, Unavailable, Archived, Excluded, IsRoot, Recursive, Watched";
 
-        public IEnumerable<Folder> GetFolders()
+        public IEnumerable<Folder> GetFolders(FolderDbTiming? timing = null)
         {
+            long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
             using var db = OpenConnection();
+            timing?.OpenConnectionTicks = Stopwatch.GetTimestamp() - tOpen;
 
             var query = $"SELECT {FolderColumns} FROM Folder";
 
+            long tSql = timing != null ? Stopwatch.GetTimestamp() : 0;
             var folders = db.Query<FolderView>(query);
+            timing?.SqlExecuteTicks = Stopwatch.GetTimestamp() - tSql;
 
-            foreach (var folder in folders)
+            long tClose = timing != null ? Stopwatch.GetTimestamp() : 0;
+            db.Close();
+            if (timing != null)
             {
-                yield return folder;
+                timing.CloseTicks = Stopwatch.GetTimestamp() - tClose;
+                timing.RowCount = folders.Count;
             }
 
-            db.Close();
+            return folders;
         }
 
-        public List<Folder> GetFoldersSnapshot()
+        public List<Folder> GetFoldersSnapshot(FolderDbTiming? timing = null)
         {
+            long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
             using var db = new SQLiteConnection(DatabasePath, SQLiteOpenFlags.ReadOnly | SQLiteOpenFlags.FullMutex);
             db.BusyTimeout = TimeSpan.FromSeconds(5.0);
-            return db.Query<Folder>($"SELECT {FolderColumns} FROM Folder");
+            timing?.OpenConnectionTicks = Stopwatch.GetTimestamp() - tOpen;
+
+            long tSql = timing != null ? Stopwatch.GetTimestamp() : 0;
+            var folders = db.Query<Folder>($"SELECT {FolderColumns} FROM Folder");
+            timing?.SqlExecuteTicks = Stopwatch.GetTimestamp() - tSql;
+
+            long tClose = timing != null ? Stopwatch.GetTimestamp() : 0;
+            db.Close();
+            if (timing != null)
+            {
+                timing.CloseTicks = Stopwatch.GetTimestamp() - tClose;
+                timing.RowCount = folders.Count;
+            }
+
+            return folders;
         }
 
         public int SetSubfoldersUnavailableByPrefix(string directoryPath, bool unavailable)
@@ -407,14 +472,20 @@ namespace DiffusionDeck.Database
             return changed;
         }
 
-        public int RemoveFolder(int id)
+        public int RemoveFolder(int id, FolderDbTiming? timing = null)
         {
+            long tOpen = timing != null ? Stopwatch.GetTimestamp() : 0;
             using var db = OpenConnection();
+            timing?.OpenConnectionTicks = Stopwatch.GetTimestamp() - tOpen;
 
             int images = 0;
 
+            long tLockStart = timing != null ? Stopwatch.GetTimestamp() : 0;
             lock (_lock)
             {
+                long tSqlStart = timing != null ? Stopwatch.GetTimestamp() : 0;
+                timing?.LockWaitTicks = tSqlStart - tLockStart;
+
                 db.BeginTransaction();
 
                 var insertQuery = $"{DirectoryTreeCTE} INSERT INTO {{table}} SELECT Id FROM Image WHERE FolderId IN (SELECT Id FROM directoryTree WHERE RootId = @Id)";
@@ -448,9 +519,16 @@ namespace DiffusionDeck.Database
                 deleteFolderCommand.ExecuteNonQuery();
 
                 db.Commit();
+                timing?.SqlExecuteTicks = Stopwatch.GetTimestamp() - tSqlStart;
             }
 
+            long tClose = timing != null ? Stopwatch.GetTimestamp() : 0;
             db.Close();
+            if (timing != null)
+            {
+                timing.CloseTicks = Stopwatch.GetTimestamp() - tClose;
+                timing.RowCount = images;
+            }
 
             return images;
         }

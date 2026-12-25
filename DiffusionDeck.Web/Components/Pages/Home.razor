@@ -53,7 +53,7 @@
         @(HasActiveFilter ? L.Format("Nav.FilterCount", ("count", ActiveFilterLabels.Count)) : L["Nav.Filter"])
     </MudButton>
 
-    <MudTooltip Text="@L["Nav.SaveQueryTooltip"]">
+    <MudTooltip Text="@L["Nav.SaveQueryTooltip"]" ShowOnFocus="false">
         <MudIconButton Icon="@Icons.Material.Filled.BookmarkAdd"
                        Color="Color.Inherit"
                        Size="Size.Small"
@@ -79,12 +79,12 @@
                        Disabled="@ScanService.Status.IsScanning"
                        OnClick="@(() => StartScanAll(false))" />
     </MudTooltip>
-    <MudTooltip Text="@L["Nav.ManageFolders"]">
+    <MudTooltip Text="@L["Nav.ManageFolders"]" ShowOnFocus="false">
         <MudIconButton Icon="@Icons.Material.Filled.CreateNewFolder"
                        Color="Color.Inherit"
                        OnClick="OpenFoldersDialogAsync" />
     </MudTooltip>
-    <MudTooltip Text="@L["Nav.UnavailableFiles"]">
+    <MudTooltip Text="@L["Nav.UnavailableFiles"]" ShowOnFocus="false">
         <MudIconButton Icon="@Icons.Material.Filled.BrokenImage"
                        Color="@(_unavailableCount > 0 ? Color.Warning : Color.Inherit)"
                        OnClick="OpenUnavailableDialogAsync" />
@@ -108,7 +108,7 @@
             @(L.ActiveLanguageCode.StartsWith("ja", StringComparison.OrdinalIgnoreCase) ? "JA" : "EN")
         </MudButton>
     </MudTooltip>
-    <MudTooltip Text="@L["Nav.Settings"]">
+    <MudTooltip Text="@L["Nav.Settings"]" ShowOnFocus="false">
         <MudIconButton Icon="@Icons.Material.Filled.Settings"
                        Color="Color.Inherit"
                        OnClick="OpenSettingsDialogAsync" />
@@ -1326,8 +1326,15 @@
 
     private void LoadFolderTree()
     {
+        bool debugPerf = UiLogger.IsEnabled(LogLevel.Debug);
+        var dbTiming = debugPerf ? new FolderDbTiming() : null;
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var all = DataStore.GetFolders()
+        var rawFolders = DataStore.GetFolders(dbTiming);
+        long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+
+        var all = rawFolders
             .Where(f => !f.Excluded && !f.Archived && (f.IsRoot || !f.Unavailable) && !string.IsNullOrWhiteSpace(f.Path))
             .GroupBy(f => NormalizePath(f.Path), comparer)
             .Select(g => g.OrderByDescending(f => f.IsRoot).First())
@@ -1406,8 +1413,17 @@
             _selectedFolderPath = null;
         }
         RebuildVisibleFolderRows();
-        UiLogger.LogDebug("Folder tree loaded (dbFolders={DbCount}, roots={RootCount}, visible={VisibleCount})",
-            all.Count, _folderRoots.Count, _visibleFolderRows.Count);
+        if (debugPerf)
+        {
+            long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            UiLogger.LogDebug(
+                "[FolderPerf] LoadFolderTree total={TotalMs:F1}ms (dbGetFolders={DbMs:F1}ms [open={OpenMs:F1}, sql={SqlMs:F1}, close={CloseMs:F1}, rawRows={RawRows}], buildTree={BuildMs:F1}ms, dbFolders={DbCount}, roots={RootCount}, visible={VisibleCount})",
+                (t2 - t0) * 1000.0 / freq,
+                (t1 - t0) * 1000.0 / freq, dbTiming?.OpenConnectionMs ?? 0, dbTiming?.SqlExecuteMs ?? 0, dbTiming?.CloseMs ?? 0, dbTiming?.RowCount ?? 0,
+                (t2 - t1) * 1000.0 / freq,
+                all.Count, _folderRoots.Count, _visibleFolderRows.Count);
+        }
     }
 
     private void RebuildVisibleFolderRows()
@@ -3276,13 +3292,37 @@
 
     private async Task OpenFoldersDialogAsync()
     {
+        bool debugPerf = UiLogger.IsEnabled(LogLevel.Debug);
+        if (debugPerf)
+        {
+            UiLogger.LogDebug("[FolderPerf] OpenFoldersDialog START");
+        }
+
         var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true };
+        long tShow0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var dialog = await DialogService.ShowAsync<FoldersDialog>("Manage Folders", options);
+        long tShow1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var result = await dialog.Result;
+        if (debugPerf)
+        {
+            double showMs = (tShow1 - tShow0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            UiLogger.LogDebug("[FolderPerf] OpenFoldersDialog closed (show={ShowMs:F1}ms, canceled={Canceled}, modified={Modified})",
+                showMs, result?.Canceled ?? true, result?.Data);
+        }
+
         if (result is { Canceled: false })
         {
+            long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             LoadFolderTree();
+            long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             RunQuery();
+            if (debugPerf)
+            {
+                long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+                double freq = System.Diagnostics.Stopwatch.Frequency;
+                UiLogger.LogDebug("[FolderPerf] OpenFoldersDialog post-close refresh total={TotalMs:F1}ms (folderTree={TreeMs:F1}ms, runQuery={QueryMs:F1}ms)",
+                    (t2 - t0) * 1000.0 / freq, (t1 - t0) * 1000.0 / freq, (t2 - t1) * 1000.0 / freq);
+            }
         }
     }
 

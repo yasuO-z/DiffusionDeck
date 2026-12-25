@@ -1,6 +1,7 @@
 @inject ILocalOsService LocalOs
 @inject LocalizationService L
 @inject ISnackbar Snackbar
+@inject ILogger<DirectoryPickerDialog> PickerLogger
 
 <MudDialog>
     <TitleContent>
@@ -79,7 +80,7 @@
         <MudButton Color="Color.Primary"
                    Variant="Variant.Filled"
                    Style="white-space: nowrap;"
-                   Disabled="@(!Directory.Exists(_currentPath))"
+                   Disabled="@(!CheckCurrentPathExistsForRender())"
                    OnClick="Confirm">
             @L["DirPicker.SelectThis"]
         </MudButton>
@@ -99,19 +100,75 @@
     private string _pathInput = string.Empty;
     private bool _showHidden;
 
+    private string? _pendingRenderAction;
+    private long _pendingRenderStartTimestamp;
+    private long _renderExistsTicks;
+
     protected override void OnInitialized()
     {
+        bool debugPerf = PickerLogger.IsEnabled(LogLevel.Debug);
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         _quickLocations = LocalOs.GetQuickLocations();
+        long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         var start = !string.IsNullOrWhiteSpace(InitialPath) && Directory.Exists(InitialPath)
             ? InitialPath
             : LocalOs.GetDefaultBrowseDirectory();
         NavigateTo(start);
+        if (debugPerf)
+        {
+            long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            PickerLogger.LogDebug(
+                "[FolderPerf] DirPicker.OnInitialized total={TotalMs:F1}ms (quickLocations={QuickMs:F1}ms, initialNavigate={NavMs:F1}ms, start='{StartPath}')",
+                (t2 - t0) * 1000.0 / freq, (t1 - t0) * 1000.0 / freq, (t2 - t1) * 1000.0 / freq, start);
+            _pendingRenderAction = "OnInitialized";
+            _pendingRenderStartTimestamp = t0;
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (PickerLogger.IsEnabled(LogLevel.Debug) && (_pendingRenderAction != null || _renderExistsTicks > 0))
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            double renderMs = _pendingRenderStartTimestamp > 0
+                ? (System.Diagnostics.Stopwatch.GetTimestamp() - _pendingRenderStartTimestamp) * 1000.0 / freq
+                : 0;
+            PickerLogger.LogDebug(
+                "[FolderPerf] DirPicker.OnAfterRender ({Action}, firstRender={FirstRender}): renderMs={RenderMs:F1}ms, dirExists={ExistsMs:F1}ms",
+                _pendingRenderAction ?? "Render", firstRender, renderMs, _renderExistsTicks * 1000.0 / freq);
+            _pendingRenderAction = null;
+            _pendingRenderStartTimestamp = 0;
+            _renderExistsTicks = 0;
+        }
+    }
+
+    private bool CheckCurrentPathExistsForRender()
+    {
+        if (!PickerLogger.IsEnabled(LogLevel.Debug))
+        {
+            return Directory.Exists(_currentPath);
+        }
+
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool exists = Directory.Exists(_currentPath);
+        _renderExistsTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        return exists;
     }
 
     private void NavigateTo(string path)
     {
-        if (!Directory.Exists(path))
+        bool debugPerf = PickerLogger.IsEnabled(LogLevel.Debug);
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        bool exists = Directory.Exists(path);
+        long t1 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        if (!exists)
         {
+            if (debugPerf)
+            {
+                PickerLogger.LogDebug("[FolderPerf] DirPicker.NavigateTo missing '{Path}' (dirExists={ExistsMs:F1}ms)",
+                    path, (t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            }
             Snackbar.Add($"Directory not found: {path}", Severity.Warning);
             return;
         }
@@ -119,6 +176,16 @@
         _currentPath = Path.GetFullPath(path);
         _pathInput = _currentPath;
         _entries = LocalOs.GetSubdirectories(_currentPath, _showHidden);
+        if (debugPerf)
+        {
+            long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            PickerLogger.LogDebug(
+                "[FolderPerf] DirPicker.NavigateTo '{Path}' count={Count} total={TotalMs:F1}ms (dirExists={ExistsMs:F1}ms, getSubdirs={SubdirsMs:F1}ms)",
+                _currentPath, _entries.Count, (t2 - t0) * 1000.0 / freq, (t1 - t0) * 1000.0 / freq, (t2 - t1) * 1000.0 / freq);
+            _pendingRenderAction = "NavigateTo";
+            _pendingRenderStartTimestamp = t0;
+        }
     }
 
     private void NavigateUp()
@@ -148,8 +215,19 @@
 
     private void OnShowHiddenChanged(bool value)
     {
+        bool debugPerf = PickerLogger.IsEnabled(LogLevel.Debug);
+        long t0 = debugPerf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         _showHidden = value;
         _entries = LocalOs.GetSubdirectories(_currentPath, _showHidden);
+        if (debugPerf)
+        {
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            PickerLogger.LogDebug(
+                "[FolderPerf] DirPicker.OnShowHiddenChanged showHidden={ShowHidden} count={Count} total={TotalMs:F1}ms",
+                _showHidden, _entries.Count, (t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            _pendingRenderAction = "OnShowHiddenChanged";
+            _pendingRenderStartTimestamp = t0;
+        }
     }
 
     private void Confirm() => MudDialog.Close(DialogResult.Ok(_currentPath));

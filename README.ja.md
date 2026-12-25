@@ -31,7 +31,7 @@
 - **多言語 UI**: 英語（`en-US`）と日本語（`ja-JP`）を内蔵し、トップバーから即座に切り替えられます。
 - **ネイティブインストーラー & アプリ内アップデート**: Velopack による Windows（`Setup.exe`）・macOS（`Setup.pkg`）・Linux（`AppImage`）のネイティブ配布に対応し、起動後のバックグラウンド更新通知とユーザー主導の更新（**今すぐ更新** / **次回起動時に更新**）を備えています。
 - **Linux デスクトップ連携**: サーバー側フォルダ選択ダイアログ、OS ごみ箱移動（`gio trash` / FreeDesktop Trash）、ファイルマネージャで表示（`gdbus` / `xdg-open`）に対応。
-- **MIT 互換の画像処理パイプライン**: サムネイル生成と画像デコードに `SkiaSharp` を採用しています（`SixLabors.ImageSharp` や `System.Drawing.Common` は不使用）。
+
 
 ---
 

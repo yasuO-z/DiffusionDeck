@@ -50,6 +50,34 @@ public class DbWriteTimingAndSortingTests
         Assert.Equal(470, t1.TotalMeasuredTicks);
     }
 
+    [Fact]
+    public void FolderDbTiming_DefaultsTicksToMsAndTotals()
+    {
+        var empty = new FolderDbTiming();
+        Assert.Equal(0, empty.TotalMeasuredTicks);
+        Assert.Equal(0.0, empty.TotalMeasuredMs);
+        Assert.Equal(0, empty.RowCount);
+        Assert.Equal(0.0, FolderDbTiming.TicksToMs(0));
+        Assert.Equal(1000.0, FolderDbTiming.TicksToMs(Stopwatch.Frequency), precision: 6);
+
+        var t = new FolderDbTiming
+        {
+            OpenConnectionTicks = 10,
+            LockWaitTicks = 20,
+            SqlExecuteTicks = 30,
+            CloseTicks = 40,
+            RowCount = 5
+        };
+
+        Assert.Equal(FolderDbTiming.TicksToMs(10), t.OpenConnectionMs);
+        Assert.Equal(FolderDbTiming.TicksToMs(20), t.LockWaitMs);
+        Assert.Equal(FolderDbTiming.TicksToMs(30), t.SqlExecuteMs);
+        Assert.Equal(FolderDbTiming.TicksToMs(40), t.CloseMs);
+        Assert.Equal(100, t.TotalMeasuredTicks);
+        Assert.Equal(FolderDbTiming.TicksToMs(100), t.TotalMeasuredMs);
+        Assert.Equal(5, t.RowCount);
+    }
+
     [Theory]
     [InlineData("Date Created", "A-Z", "CreatedDate", "ASC")]
     [InlineData("Last Viewed", "Z-A", "ViewedDate", "DESC")]

@@ -4,7 +4,7 @@
 @inject LocalizationService L
 @implements IDisposable
 
-<MudTooltip Text="@L["Nav.Exit"]">
+<MudTooltip Text="@L["Nav.Exit"]" ShowOnFocus="false">
     <MudIconButton Icon="@Icons.Material.Filled.PowerSettingsNew"
                    Color="Color.Error"
                    Disabled="@(_isShuttingDown || ShutdownService.IsShuttingDown)"

@@ -48,6 +48,58 @@ public class DataStoreFolderAndImageTests
     }
 
     [Fact]
+    public async Task FolderCrud_PopulatesFolderDbTiming()
+    {
+        using var tds = await TempDataStore.CreateAsync();
+        var rootPath = tds.CreateSubDir("timed_root");
+
+        var addTiming = new FolderDbTiming();
+        var id = tds.Store.AddRootFolder(rootPath, watched: true, recursive: true, timing: addTiming);
+        Assert.True(id > 0);
+        Assert.Equal(1, addTiming.RowCount);
+        Assert.True(addTiming.OpenConnectionTicks >= 0);
+        Assert.True(addTiming.LockWaitTicks >= 0);
+        Assert.True(addTiming.SqlExecuteTicks >= 0);
+        Assert.True(addTiming.CloseTicks >= 0);
+        Assert.True(addTiming.TotalMeasuredTicks > 0);
+
+        var rootsTiming = new FolderDbTiming();
+        var roots = tds.Store.GetRootFolders(rootsTiming).ToList();
+        Assert.Single(roots);
+        Assert.Equal(1, rootsTiming.RowCount);
+        Assert.True(rootsTiming.TotalMeasuredTicks > 0);
+
+        var foldersTiming = new FolderDbTiming();
+        var folders = tds.Store.GetFolders(foldersTiming).ToList();
+        Assert.Single(folders);
+        Assert.Equal(1, foldersTiming.RowCount);
+        Assert.True(foldersTiming.TotalMeasuredTicks > 0);
+
+        var snapshotTiming = new FolderDbTiming();
+        var snapshot = tds.Store.GetFoldersSnapshot(snapshotTiming);
+        Assert.Single(snapshot);
+        Assert.Equal(1, snapshotTiming.RowCount);
+        Assert.True(snapshotTiming.TotalMeasuredTicks > 0);
+
+        var watchedTiming = new FolderDbTiming();
+        tds.Store.SetFolderWatched(id, false, watchedTiming);
+        Assert.Equal(1, watchedTiming.RowCount);
+        Assert.True(watchedTiming.TotalMeasuredTicks > 0);
+
+        var recursiveTiming = new FolderDbTiming();
+        tds.Store.SetFolderRecursive(id, false, recursiveTiming);
+        Assert.Equal(1, recursiveTiming.RowCount);
+        Assert.True(recursiveTiming.TotalMeasuredTicks > 0);
+
+        tds.SeedImage(tds.MakeImage(id, rootPath, "img.png"));
+        var removeTiming = new FolderDbTiming();
+        var removedImages = tds.Store.RemoveFolder(id, removeTiming);
+        Assert.Equal(1, removedImages);
+        Assert.Equal(1, removeTiming.RowCount);
+        Assert.True(removeTiming.TotalMeasuredTicks > 0);
+    }
+
+    [Fact]
     public async Task EnsureFolderExists_AndExt_CreatesNestedFoldersAndCachesAndRejectsOutsideRoot()
     {
         using var tds = await TempDataStore.CreateAsync();
@@ -120,7 +172,7 @@ public class DataStoreFolderAndImageTests
         var changed = tds.Store.SyncSubfolderAvailability([rootId]);
         Assert.True(changed >= 1);
 
-        var remainingPaths = tds.Store.GetFoldersSnapshot().Select(f => f.Path).ToList();
+        var remainingPaths = tds.Store.GetFoldersSnapshot().ConvertAll(f => f.Path);
         Assert.Contains(existingSub, remainingPaths);
         Assert.Contains(missingWithImg, remainingPaths);
         Assert.DoesNotContain(missingEmptySub, remainingPaths);

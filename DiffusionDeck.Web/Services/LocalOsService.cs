@@ -38,7 +38,13 @@ public class LocalOsService : ILocalOsService
 
     public IReadOnlyList<QuickLocation> GetQuickLocations()
     {
+        bool debugPerf = _logger.IsEnabled(LogLevel.Debug);
+        long tTotalStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
+        long homeTicks = 0;
+        long mountsTicks = 0;
+
         var list = new List<QuickLocation>();
+        long tHomeStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home) && Directory.Exists(home))
         {
@@ -52,12 +58,28 @@ public class LocalOsService : ILocalOsService
                 }
             }
         }
+        if (debugPerf) homeTicks = Stopwatch.GetTimestamp() - tHomeStart;
 
+        long tMountsStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
         if (OperatingSystem.IsWindows())
         {
-            foreach (var drive in DriveInfo.GetDrives().Where(d => d.IsReady))
+            foreach (var drive in DriveInfo.GetDrives())
             {
-                list.Add(new QuickLocation(drive.Name.TrimEnd('\\'), drive.RootDirectory.FullName));
+                long tProbe = debugPerf ? Stopwatch.GetTimestamp() : 0;
+                bool ready = drive.IsReady;
+                if (debugPerf)
+                {
+                    double probeMs = (Stopwatch.GetTimestamp() - tProbe) * 1000.0 / Stopwatch.Frequency;
+                    if (probeMs >= 50.0)
+                    {
+                        _logger.LogDebug("[FolderPerf] LocalOs.GetQuickLocations slow drive probe '{Drive}' ready={Ready} ({ElapsedMs:F1}ms)",
+                            drive.Name, ready, probeMs);
+                    }
+                }
+                if (ready)
+                {
+                    list.Add(new QuickLocation(drive.Name.TrimEnd('\\'), drive.RootDirectory.FullName));
+                }
             }
         }
         else
@@ -65,26 +87,63 @@ public class LocalOsService : ILocalOsService
             list.Add(new QuickLocation("/", "/"));
             foreach (var mount in new[] { "/mnt", "/media", Path.Combine("/run/media", Environment.UserName) })
             {
-                if (Directory.Exists(mount))
+                long tProbe = debugPerf ? Stopwatch.GetTimestamp() : 0;
+                bool exists = Directory.Exists(mount);
+                if (debugPerf)
+                {
+                    double probeMs = (Stopwatch.GetTimestamp() - tProbe) * 1000.0 / Stopwatch.Frequency;
+                    if (probeMs >= 50.0)
+                    {
+                        _logger.LogDebug("[FolderPerf] LocalOs.GetQuickLocations slow mount probe '{Mount}' exists={Exists} ({ElapsedMs:F1}ms)",
+                            mount, exists, probeMs);
+                    }
+                }
+                if (exists)
                 {
                     list.Add(new QuickLocation(Path.GetFileName(mount) is { Length: > 0 } n ? mount : mount, mount));
                 }
             }
         }
+        if (debugPerf) mountsTicks = Stopwatch.GetTimestamp() - tMountsStart;
 
-        return [.. list
+        IReadOnlyList<QuickLocation> result = [.. list
             .GroupBy(x => x.Path, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .Select(g => g.First())];
+
+        if (debugPerf)
+        {
+            double freq = Stopwatch.Frequency;
+            double totalMs = (Stopwatch.GetTimestamp() - tTotalStart) * 1000.0 / freq;
+            _logger.LogDebug(
+                "[FolderPerf] LocalOs.GetQuickLocations count={Count} total={TotalMs:F1}ms (home={HomeMs:F1}ms, drivesOrMounts={MountsMs:F1}ms)",
+                result.Count, totalMs, homeTicks * 1000.0 / freq, mountsTicks * 1000.0 / freq);
+        }
+
+        return result;
     }
 
     public IReadOnlyList<DirectoryEntry> GetSubdirectories(string path, bool includeHidden)
     {
-        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+        bool debugPerf = _logger.IsEnabled(LogLevel.Debug);
+        long tTotalStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
+        long tExistsStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
+        bool exists = !string.IsNullOrWhiteSpace(path) && Directory.Exists(path);
+        long existsTicks = debugPerf ? Stopwatch.GetTimestamp() - tExistsStart : 0;
+
+        if (!exists)
         {
+            if (debugPerf)
+            {
+                double freq = Stopwatch.Frequency;
+                _logger.LogDebug(
+                    "[FolderPerf] LocalOs.GetSubdirectories '{Path}' count=0 hidden={IncludeHidden} total={TotalMs:F1}ms (exists={ExistsMs:F1}ms, enum=0.0ms, sort=0.0ms)",
+                    path, includeHidden, (Stopwatch.GetTimestamp() - tTotalStart) * 1000.0 / freq, existsTicks * 1000.0 / freq);
+            }
             return [];
         }
 
         var entries = new List<DirectoryEntry>();
+        long tEnumStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
         try
         {
             var opts = new EnumerationOptions
@@ -108,8 +167,22 @@ public class LocalOsService : ILocalOsService
         {
             _logger.LogWarning(ex, "Failed to enumerate directories under {Path}", path);
         }
+        long enumTicks = debugPerf ? Stopwatch.GetTimestamp() - tEnumStart : 0;
 
+        long tSortStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
         entries.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name));
+        if (debugPerf)
+        {
+            long tEnd = Stopwatch.GetTimestamp();
+            double freq = Stopwatch.Frequency;
+            _logger.LogDebug(
+                "[FolderPerf] LocalOs.GetSubdirectories '{Path}' count={Count} hidden={IncludeHidden} total={TotalMs:F1}ms (exists={ExistsMs:F1}ms, enum={EnumMs:F1}ms, sort={SortMs:F1}ms)",
+                path, entries.Count, includeHidden,
+                (tEnd - tTotalStart) * 1000.0 / freq,
+                existsTicks * 1000.0 / freq,
+                enumTicks * 1000.0 / freq,
+                (tEnd - tSortStart) * 1000.0 / freq);
+        }
         return entries;
     }
 

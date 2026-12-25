@@ -55,9 +55,12 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
     private CancellationTokenSource? _shutdownCts;
     private Task? _drainTask;
     private volatile bool _isSuspended;
+    private volatile bool _isDraining;
     private bool _disposed;
 
     public int ActiveWatcherCount { get; private set; }
+    public int PendingEventCount => _pending.Count;
+    public bool IsDraining => _isDraining;
     public IReadOnlyList<string> WatchedPaths { get; private set; } = [];
     public string? LastWarning { get; private set; }
     public string? LastActivityMessage { get; private set; }
@@ -159,17 +162,46 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
     {
         bool debugPerf = _logger.IsEnabled(LogLevel.Debug);
         long tTotalStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
+        long lockWaitTicks = 0;
+        long disposeTicks = 0;
+        int disposedCount = 0;
+        long maxDisposeTicks = 0;
+        string? slowestDisposePath = null;
+        long snapTicks = 0;
+        FolderDbTiming? snapDbTiming = debugPerf ? new FolderDbTiming() : null;
+        int folderRowCount = 0;
+        int watchedRootCount = 0;
+        long totalDirExistsTicks = 0;
+        long totalCtorTicks = 0;
+        long totalEnableTicks = 0;
+        bool wasStopped = false;
         var activePaths = new List<string>();
         string? warning = null;
 
+        if (debugPerf)
+        {
+            _logger.LogDebug(
+                "[WatcherPerf] ReloadWatchers START (currentActive={Active}, pendingEvents={Pending}, draining={Draining}, suspended={Suspended}, enabled={Enabled}, thread={ThreadId})",
+                ActiveWatcherCount, PendingEventCount, IsDraining, _isSuspended, _settingsService.Current.EnableFolderWatch, Environment.CurrentManagedThreadId);
+        }
+
         lock (_watcherLock)
         {
+            if (debugPerf)
+            {
+                lockWaitTicks = Stopwatch.GetTimestamp() - tTotalStart;
+            }
+
             long tDispose = debugPerf ? Stopwatch.GetTimestamp() : 0;
-            DisposeWatchersInternal();
-            long disposeTicks = debugPerf ? Stopwatch.GetTimestamp() - tDispose : 0;
+            (disposedCount, maxDisposeTicks, slowestDisposePath) = DisposeWatchersInternal(debugPerf);
+            if (debugPerf)
+            {
+                disposeTicks = Stopwatch.GetTimestamp() - tDispose;
+            }
 
             if (_isSuspended || !_settingsService.Current.EnableFolderWatch)
             {
+                wasStopped = true;
                 ActiveWatcherCount = 0;
                 WatchedPaths = [];
                 LastWarning = null;
@@ -186,7 +218,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                 List<Folder> allFolders;
                 try
                 {
-                    allFolders = _dataStore.GetFoldersSnapshot();
+                    allFolders = _dataStore.GetFoldersSnapshot(snapDbTiming);
                 }
                 catch (Exception ex)
                 {
@@ -197,7 +229,11 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                     OnStateChanged?.Invoke();
                     return;
                 }
-                long snapTicks = debugPerf ? Stopwatch.GetTimestamp() - tSnap : 0;
+                if (debugPerf)
+                {
+                    snapTicks = Stopwatch.GetTimestamp() - tSnap;
+                    folderRowCount = allFolders.Count;
+                }
 
                 var excludedPaths = allFolders
                     .Where(f => f.Excluded || f.Archived)
@@ -212,6 +248,8 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                     .ThenBy(x => x.NormalizedPath, comparer)
                     .ToList();
 
+                watchedRootCount = watchedRoots.Count;
+
                 var registeredRecursiveRoots = new List<string>();
                 var seenNormalized = new HashSet<string>(comparer);
 
@@ -222,16 +260,33 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                         continue;
                     }
 
-                    if (!Directory.Exists(rootPath))
+                    long tExistsStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
+                    bool exists = Directory.Exists(rootPath);
+                    long existsTicks = debugPerf ? Stopwatch.GetTimestamp() - tExistsStart : 0;
+                    if (debugPerf)
+                    {
+                        totalDirExistsTicks += existsTicks;
+                    }
+
+                    if (!exists)
                     {
                         _logger.LogWarning("Watched root folder missing on disk, skipping watcher: {Path}", rootPath);
+                        if (debugPerf)
+                        {
+                            _logger.LogDebug("[WatcherPerf] Missing root '{Path}' dirExists={ExistsMs:F1}ms",
+                                rootPath, existsTicks * 1000.0 / Stopwatch.Frequency);
+                        }
                         continue;
                     }
 
                     // Skip creating a duplicate watcher if already covered by an active recursive ancestor root
                     if (IsCoveredByRecursiveAncestor(rootPath, registeredRecursiveRoots, excludedPaths, sep, comparison))
                     {
-                        _logger.LogDebug("Skipping redundant watcher for {Path} (covered by recursive ancestor)", rootPath);
+                        if (debugPerf)
+                        {
+                            _logger.LogDebug("Skipping redundant watcher for {Path} (covered by recursive ancestor, dirExists={ExistsMs:F1}ms)",
+                                rootPath, existsTicks * 1000.0 / Stopwatch.Frequency);
+                        }
                         continue;
                     }
 
@@ -258,7 +313,11 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                         watcher.Deleted += (_, e) => OnFsDeleted(rootId, capturedPath, e);
                         watcher.Error += (_, e) => OnWatcherError(capturedPath, e);
 
+                        long tEnableStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
+                        long ctorTicks = debugPerf ? tEnableStart - tRootWatch : 0;
                         watcher.EnableRaisingEvents = true;
+                        long enableTicks = debugPerf ? Stopwatch.GetTimestamp() - tEnableStart : 0;
+
                         _watchers.Add(watcher);
                         activePaths.Add(rootPath);
                         if (root.Recursive)
@@ -268,13 +327,25 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
 
                         if (debugPerf)
                         {
-                            double rootMs = (Stopwatch.GetTimestamp() - tRootWatch) * 1000.0 / Stopwatch.Frequency;
-                            _logger.LogDebug("[WatcherPerf] Started watcher for '{Path}' (recursive={Recursive}) in {ElapsedMs:F1}ms",
-                                rootPath, root.Recursive, rootMs);
+                            totalCtorTicks += ctorTicks;
+                            totalEnableTicks += enableTicks;
+                            double freq = Stopwatch.Frequency;
+                            double rootTotalMs = (existsTicks + ctorTicks + enableTicks) * 1000.0 / freq;
+                            _logger.LogDebug(
+                                "[WatcherPerf] Started watcher for '{Path}' (recursive={Recursive}) total={TotalMs:F1}ms (dirExists={ExistsMs:F1}ms, ctor={CtorMs:F1}ms, enableRaisingEvents={EnableMs:F1}ms)",
+                                rootPath, root.Recursive, rootTotalMs,
+                                existsTicks * 1000.0 / freq, ctorTicks * 1000.0 / freq, enableTicks * 1000.0 / freq);
                         }
                     }
                     catch (Exception ex)
                     {
+                        if (debugPerf)
+                        {
+                            double freq = Stopwatch.Frequency;
+                            double failMs = (Stopwatch.GetTimestamp() - tRootWatch) * 1000.0 / freq;
+                            _logger.LogDebug("[WatcherPerf] Failed watcher setup for '{Path}' after {ElapsedMs:F1}ms (dirExists={ExistsMs:F1}ms)",
+                                rootPath, failMs, existsTicks * 1000.0 / freq);
+                        }
                         warning = $"Watcher limit or OS error on '{rootPath}': {ex.Message}";
                         _logger.LogWarning(ex, "Failed to start FileSystemWatcher for {Path}", rootPath);
                     }
@@ -285,19 +356,41 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                 LastWarning = warning;
                 _logger.LogInformation("Active folder watchers reloaded: {Count} ({Paths})",
                     ActiveWatcherCount, string.Join(", ", activePaths));
-
-                if (debugPerf)
-                {
-                    double totalMs = (Stopwatch.GetTimestamp() - tTotalStart) * 1000.0 / Stopwatch.Frequency;
-                    double disposeMs = disposeTicks * 1000.0 / Stopwatch.Frequency;
-                    double snapMs = snapTicks * 1000.0 / Stopwatch.Frequency;
-                    _logger.LogDebug("[WatcherPerf] ReloadWatchers completed in {TotalMs:F1}ms (dispose={DisposeMs:F1}ms, snapshot={SnapMs:F1}ms, active={Count})",
-                        totalMs, disposeMs, snapMs, ActiveWatcherCount);
-                }
             }
         }
 
+        long tNotifyStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
         OnStateChanged?.Invoke();
+
+        if (debugPerf)
+        {
+            long tEnd = Stopwatch.GetTimestamp();
+            double freq = Stopwatch.Frequency;
+            double totalMs = (tEnd - tTotalStart) * 1000.0 / freq;
+            double lockWaitMs = lockWaitTicks * 1000.0 / freq;
+            double disposeMs = disposeTicks * 1000.0 / freq;
+            double notifyMs = (tEnd - tNotifyStart) * 1000.0 / freq;
+
+            if (wasStopped)
+            {
+                _logger.LogDebug(
+                    "[WatcherPerf] ReloadWatchers stopped in {TotalMs:F1}ms (lockWait={LockWaitMs:F1}ms, dispose={DisposeMs:F1}ms [count={DisposedCount}], onStateChanged={NotifyMs:F1}ms)",
+                    totalMs, lockWaitMs, disposeMs, disposedCount, notifyMs);
+            }
+            else
+            {
+                double maxDisposeMs = maxDisposeTicks * 1000.0 / freq;
+                double snapMs = snapTicks * 1000.0 / freq;
+                double dirExistsMs = totalDirExistsTicks * 1000.0 / freq;
+                double ctorMs = totalCtorTicks * 1000.0 / freq;
+                double enableMs = totalEnableTicks * 1000.0 / freq;
+                _logger.LogDebug(
+                    "[WatcherPerf] ReloadWatchers completed in {TotalMs:F1}ms (lockWait={LockWaitMs:F1}ms, dispose={DisposeMs:F1}ms [count={DisposedCount}, max={MaxDisposeMs:F1}ms, slowest='{SlowestDispose}'], snapshot={SnapMs:F1}ms [open={SnapOpenMs:F1}, sql={SnapSqlMs:F1}, close={SnapCloseMs:F1}, rows={FolderRows}, watchedRoots={WatchedRoots}], dirExistsTotal={DirExistsMs:F1}ms, ctorTotal={CtorMs:F1}ms, enableTotal={EnableMs:F1}ms, onStateChanged={NotifyMs:F1}ms, active={Count})",
+                    totalMs, lockWaitMs, disposeMs, disposedCount, maxDisposeMs, slowestDisposePath ?? "-",
+                    snapMs, snapDbTiming?.OpenConnectionMs ?? 0, snapDbTiming?.SqlExecuteMs ?? 0, snapDbTiming?.CloseMs ?? 0, folderRowCount, watchedRootCount,
+                    dirExistsMs, ctorMs, enableMs, notifyMs, ActiveWatcherCount);
+            }
+        }
     }
 
     private async Task HandleBeforeDataResetAsync()
@@ -326,10 +419,16 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
         _logger.LogInformation("FolderWatcherService resumed after data reset");
     }
 
-    private void DisposeWatchersInternal()
+    private (int Count, long MaxDisposeTicks, string? SlowestPath) DisposeWatchersInternal(bool debugPerf = false)
     {
+        int count = _watchers.Count;
+        long maxDisposeTicks = 0;
+        string? slowestPath = null;
+
         foreach (var watcher in _watchers)
         {
+            string? path = debugPerf ? watcher.Path : null;
+            long tStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 watcher.EnableRaisingEvents = false;
@@ -338,8 +437,24 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
             catch
             {
             }
+
+            if (debugPerf)
+            {
+                long elapsed = Stopwatch.GetTimestamp() - tStart;
+                if (elapsed > maxDisposeTicks)
+                {
+                    maxDisposeTicks = elapsed;
+                    slowestPath = path;
+                }
+                double singleMs = elapsed * 1000.0 / Stopwatch.Frequency;
+                if (singleMs >= 50.0)
+                {
+                    _logger.LogDebug("[WatcherPerf] Slow watcher dispose for '{Path}': {ElapsedMs:F1}ms", path, singleMs);
+                }
+            }
         }
         _watchers.Clear();
+        return (count, maxDisposeTicks, slowestPath);
     }
 
     private void OnFsCreated(int rootId, string rootPath, bool recursive, FileSystemEventArgs e)
@@ -560,6 +675,12 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
     private async Task DrainOnceAsync(CancellationToken ct)
     {
         await _drainLock.WaitAsync(ct);
+        _isDraining = true;
+        bool debugPerf = _logger.IsEnabled(LogLevel.Debug);
+        long tTotalStart = debugPerf ? Stopwatch.GetTimestamp() : 0;
+        long snapTicks = 0, probeTicks = 0, classifyTicks = 0, ingestTicks = 0, unavailTicks = 0, pruneTicks = 0, notifyTicks = 0;
+        int batchCount = 0;
+        int stableCount = 0;
         try
         {
             if (_isSuspended || _pending.IsEmpty) return;
@@ -577,12 +698,15 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
             }
 
             if (batch.Count == 0) return;
+            batchCount = batch.Count;
 
             var sep = Path.DirectorySeparatorChar;
             var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
+            long tSnap = debugPerf ? Stopwatch.GetTimestamp() : 0;
             var allFolders = _dataStore.GetFoldersSnapshot();
+            if (debugPerf) snapTicks = Stopwatch.GetTimestamp() - tSnap;
             var excludedPaths = allFolders
                 .Where(f => f.Excluded || f.Archived)
                 .Select(f => f.Path.TrimEnd(sep))
@@ -594,6 +718,7 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                 .ToDictionary(g => g.Key, g => g.First(), pathComparer);
 
             // Batch file stability check (detect half-written files with a single delay for all candidates)
+            long tProbe = debugPerf ? Stopwatch.GetTimestamp() : 0;
             var probeInitial = new List<(PendingFsEvent Event, long Length, DateTime LastWriteUtc)>();
             var stableEvents = new List<PendingFsEvent>();
 
@@ -649,9 +774,12 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                     }
                 }
             }
+            if (debugPerf) probeTicks = Stopwatch.GetTimestamp() - tProbe;
 
             if (stableEvents.Count == 0 || _isSuspended) return;
+            stableCount = stableEvents.Count;
 
+            long tClassify = debugPerf ? Stopwatch.GetTimestamp() : 0;
             var upsertsToIngest = new List<(int RootFolderId, string FilePath)>();
             var unavailableIds = new List<int>();
             int movedCount = 0;
@@ -781,13 +909,17 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                 }
             }
 
+            if (debugPerf) classifyTicks = Stopwatch.GetTimestamp() - tClassify;
+
             int addedCount = 0;
             int updatedCount = 0;
             int unavailableCount = 0;
 
             if (upsertsToIngest.Count > 0 && !_isSuspended)
             {
+                long tIngest = debugPerf ? Stopwatch.GetTimestamp() : 0;
                 var (added, updated, restored, errors) = await _scanService.IngestSpecificFilesAsync(upsertsToIngest, ct);
+                if (debugPerf) ingestTicks = Stopwatch.GetTimestamp() - tIngest;
                 addedCount += added;
                 updatedCount += updated;
                 restoredCount += restored;
@@ -795,14 +927,18 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
 
             if (unavailableIds.Count > 0 && !_isSuspended)
             {
+                long tUnavail = debugPerf ? Stopwatch.GetTimestamp() : 0;
                 var distinctIds = unavailableIds.Distinct().ToList();
                 _dataStore.SetUnavailable(distinctIds, true);
+                if (debugPerf) unavailTicks = Stopwatch.GetTimestamp() - tUnavail;
                 unavailableCount = distinctIds.Count;
             }
 
             if (needPruneFolders && !_isSuspended)
             {
+                long tPrune = debugPerf ? Stopwatch.GetTimestamp() : 0;
                 folderChanges += _dataStore.PruneMissingEmptySubfolders();
+                if (debugPerf) pruneTicks = Stopwatch.GetTimestamp() - tPrune;
             }
 
             var summary = new WatcherChangeSummary(addedCount, updatedCount, movedCount, restoredCount, unavailableCount, folderChanges);
@@ -821,12 +957,30 @@ public sealed class FolderWatcherService : IHostedService, IDisposable
                     "Watcher applied changes: added={Added}, updated={Updated}, moved={Moved}, restored={Restored}, unavailable={Unavailable}, folders={Folders}",
                     summary.Added, summary.Updated, summary.Moved, summary.Restored, summary.MarkedUnavailable, summary.FolderChanges);
 
+                long tNotify = debugPerf ? Stopwatch.GetTimestamp() : 0;
                 OnLibraryChanged?.Invoke(summary);
                 OnStateChanged?.Invoke();
+                if (debugPerf) notifyTicks = Stopwatch.GetTimestamp() - tNotify;
             }
         }
         finally
         {
+            if (debugPerf && batchCount > 0)
+            {
+                double freq = Stopwatch.Frequency;
+                double totalMs = (Stopwatch.GetTimestamp() - tTotalStart) * 1000.0 / freq;
+                _logger.LogDebug(
+                    "[WatcherPerf] DrainOnce batch={Batch} stable={Stable} total={TotalMs:F1}ms (snapshot={SnapMs:F1}ms, probe={ProbeMs:F1}ms, classify={ClassifyMs:F1}ms, ingest={IngestMs:F1}ms, unavailable={UnavailMs:F1}ms, prune={PruneMs:F1}ms, notify={NotifyMs:F1}ms)",
+                    batchCount, stableCount, totalMs,
+                    snapTicks * 1000.0 / freq,
+                    probeTicks * 1000.0 / freq,
+                    classifyTicks * 1000.0 / freq,
+                    ingestTicks * 1000.0 / freq,
+                    unavailTicks * 1000.0 / freq,
+                    pruneTicks * 1000.0 / freq,
+                    notifyTicks * 1000.0 / freq);
+            }
+            _isDraining = false;
             _drainLock.Release();
         }
     }
