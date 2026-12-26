@@ -31,7 +31,6 @@ This project started as a hard fork of [RupertAvery/DiffusionToolkit](https://gi
 - **Multi-Language UI**: Built-in English (`en-US`) and Japanese (`ja-JP`) interface with quick switching in the top bar.
 - **Native Installers & In-App Updates**: Distributed via Velopack native installers for Windows (`Setup.exe`), macOS (`Setup.pkg`), and Linux (`AppImage`), with background update notifications and user-controlled updates (**Update Now** / **Update on Next Launch**).
 - **Linux OS Integration**: Server-side directory picker dialog, OS Trash (`gio trash` / FreeDesktop Trash), and Reveal in File Manager (`gdbus` / `xdg-open`).
-- **MIT-Friendly Image Pipeline**: Uses `SkiaSharp` for thumbnail generation and image decoding (no `SixLabors.ImageSharp` or `System.Drawing.Common`).
 
 ---
 
